@@ -1,0 +1,26 @@
+# Citation metadata for divstats. GitHub reads this for the "Cite this
+# repository" button, and Zenodo reads it when it archives a release.
+# Keep `version` in step with VERSION in src/divstats-cli.h.
+cff-version: 1.2.0
+message: "If you use divstats, please cite it using the metadata below."
+type: software
+title: "divstats"
+abstract: >-
+  Window-based diversity statistics for genetic data analysis. divstats
+  computes nucleotide diversity, segregating sites, Tajima's D, Fay and Wu's
+  H, extended haplotype homozygosity and k-haplotype variants of pi and EHH,
+  in windows defined either by a number of SNPs or by physical distance.
+authors:
+  - given-names: Zachary A.
+    family-names: Szpiech
+    affiliation: "Department of Biology, Pennsylvania State University"
+    orcid: "https://orcid.org/0000-0001-6372-8224"
+version: "2.0.0"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/szpiech/divstats"
+keywords:
+  - population genetics
+  - nucleotide diversity
+  - Tajima's D
+  - Fay and Wu's H
+  - extended haplotype homozygosity
