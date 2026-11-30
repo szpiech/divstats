@@ -328,7 +328,8 @@ without losing anything.
 
 Statistics changed in 2.0.0 for any input with missing genotypes — see
 `CHANGELOG.md`. Do not pool output across that boundary. `divstats --version`
-is not yet implemented; the version prints in the startup banner on stderr.
+prints the version on stdout, and every run also records it in
+`<out>.divstats.log`, so keep one or the other with your results.
 
 ## License
 
