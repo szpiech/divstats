@@ -81,7 +81,7 @@ ifneq ($(WINDOWS),)
   # 32-bit archives lib/win32 used to carry are neither needed nor usable from
   # a 64-bit build.
   #
-  # Two more than the Unix legs, both because of what libhts.a drags in:
+  # More than the Unix legs, all because of what libhts.a drags in:
   #
   #   -lsystre -ltre   POSIX regex. mingw-w64 has no regex.h at all, which is
   #                    where the first Windows CI build stopped: htslib's
@@ -91,11 +91,19 @@ ifneq ($(WINDOWS),)
   #                    this is not optional. -ltre after it: libsystre is a
   #                    thin wrapper over libtre, and a fully static link needs
   #                    the backing library named too.
+  #   -lintl -liconv   gettext, which libtre's regerror() calls. A dynamic
+  #                    link never sees this, since libtre.dll loads its own
+  #                    libintl-8.dll. The fully static release link stopped on
+  #                    an undefined libintl_gettext without them, and libintl
+  #                    in turn needs libiconv. Both packages come in as
+  #                    dependencies of mingw-w64-x86_64-libtre, and naming them
+  #                    on a dynamic link adds no DLL import, because nothing in
+  #                    divstats calls them directly.
   #   -lws2_32         Winsock, for the recv/send that htslib's hfile code
   #                    references even with libcurl disabled. A Windows system
   #                    library, so it costs no package and ws2_32.dll is one
   #                    the release leg's import check accepts.
-  LINK_OPTS2 ?= -lz -pthread -lsystre -ltre -lws2_32
+  LINK_OPTS2 ?= -lz -pthread -lsystre -ltre -lintl -liconv -lws2_32
   # Static libgcc/libstdc++ so the .exe runs outside the MSYS2 shell, where
   # those DLLs are not on PATH. -DPTW32_STATIC_LIB went with pthreads-win32;
   # winpthreads needs no such define.
