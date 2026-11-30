@@ -1,4 +1,5 @@
 # divstats
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24692415.svg)](https://doi.org/10.5281/zenodo.24692415)
 
 Window-based diversity statistics for genetic data analysis.
 
