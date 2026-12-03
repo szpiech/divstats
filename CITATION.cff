@@ -15,7 +15,7 @@ authors:
     family-names: Szpiech
     affiliation: "Department of Biology, Pennsylvania State University"
     orcid: "https://orcid.org/0000-0001-6372-8224"
-version: "2.0.0"
+version: "2.1.0"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/szpiech/divstats"
 keywords:

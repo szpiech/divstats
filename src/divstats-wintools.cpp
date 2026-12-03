@@ -216,6 +216,7 @@ void calc_stats(void *order) {
 		int s_pi = MISSING; //note storage location of pi if it exists
 		//useful for calculating Taj's D or F&W's H
 		int s_S = MISSING;
+		int s_H = MISSING;
 		for (int j = 0; j < NOPTS; j++) {
 			if (STATS[j].compare(ARG_PI) == 0 && CALC_PI) {
 				results[i][s] = pi_from_sfs(sfs);
@@ -301,8 +302,18 @@ void calc_stats(void *order) {
 			else if (STATS[j].compare(ARG_FAY_WU_H) == 0 && CALC_H) {
 				if (s_pi >= 0) results[i][s] = fayWuH_from_sfs(sfs, results[i][s_pi]);
 				else results[i][s] = fayWuH_from_sfs(sfs);
+				s_H = s;
 				s++;
 			}
+		}
+
+		//Rescale the window sums only now, after D and H have read the raw
+		//pi and S above (see rescale_sum_stat).
+		if (NEED_SFS) {
+			int nSites = numSitesInDataWin(snps);
+			if (s_pi >= 0) results[i][s_pi] = rescale_sum_stat(results[i][s_pi], nSites, nSitesUsed[i]);
+			if (s_S >= 0)  results[i][s_S]  = rescale_sum_stat(results[i][s_S],  nSites, nSitesUsed[i]);
+			if (s_H >= 0)  results[i][s_H]  = rescale_sum_stat(results[i][s_H],  nSites, nSitesUsed[i]);
 		}
 
 		releaseArray(sfs);
@@ -315,10 +326,12 @@ void calc_stats(void *order) {
 			for (int p = 0; p < partition_windows->size(); p++) {
 				int s_pi0 = MISSING;
 				int s_S0 = MISSING;
+				int s_H0 = MISSING;
+				int partHapsUsed = 0, partSitesUsed = 0;
 				string partStr(part);
 				partition_snps = partition_windows->at(p);
 				partition_sfs = NULL;
-				if (NEED_SFS) partition_sfs = sfs_window(freqData, partition_snps, SFS_SUB, TARGET_N);
+				if (NEED_SFS) partition_sfs = sfs_window(freqData, partition_snps, SFS_SUB, TARGET_N, &partHapsUsed, &partSitesUsed);
 
 				for (int j = 0; j < NOPTS; j++) {
 					if (STATS[j].compare(ARG_PI) == 0 && CALC_PI) {
@@ -351,6 +364,7 @@ void calc_stats(void *order) {
 					else if (STATS[j].compare(ARG_FAY_WU_H) == 0 && CALC_H) {
 						if (s_pi0 >= 0) results[i][s] = fayWuH_from_sfs(partition_sfs, results[i][s_pi0]);
 						else results[i][s] = fayWuH_from_sfs(partition_sfs);
+						s_H0 = s;
 						s++;
 					}
 					else if (STATS[j].compare(ARG_EHH) == 0 && DO_EHH && EHH_PART) {
@@ -369,6 +383,13 @@ void calc_stats(void *order) {
 						releaseHaplotypeFrequencySpectrum(hfs);
 
 					}
+				}
+				//as for the whole window: after D and H have used the raw values
+				if (NEED_SFS && partition_sfs != NULL) {
+					int nSites = numSitesInDataWin(partition_snps);
+					if (s_pi0 >= 0) results[i][s_pi0] = rescale_sum_stat(results[i][s_pi0], nSites, partSitesUsed);
+					if (s_S0 >= 0)  results[i][s_S0]  = rescale_sum_stat(results[i][s_S0],  nSites, partSitesUsed);
+					if (s_H0 >= 0)  results[i][s_H0]  = rescale_sum_stat(results[i][s_H0],  nSites, partSitesUsed);
 				}
 				part[0]++;
 				releaseArray(partition_sfs);

@@ -17,6 +17,7 @@
 */
 #include "divstats-winstats.h"
 #include <cstring>
+#include <cmath>
 #include <algorithm>
 #include <functional>
 
@@ -670,7 +671,15 @@ array_t *sfs_window(FreqData * freqData, pair_t* snpIndex, bool SFS_SUB, int TAR
 
    array_t *sfs = initArray(nTargetHaps + 1);
 
-   if (nTargetHaps != freqData->nhaps){
+   //Build from the filtered site list whenever sites were projected OR
+   //excluded. This used to test only nTargetHaps != nhaps, so a target equal
+   //to the full sample size took the unprojected branch below, which adds
+   //every site in the window: the sites just excluded for having missing
+   //genotypes went in anyway, with their missing alleles counted as ancestral,
+   //while nSNPsUsed reported them as dropped. The default hits this whenever
+   //0.1% or fewer of sites have a missing genotype.
+   bool filtered = SFS_SUB && ((int)nhaps.size() != numSitesInDataWin(snpIndex));
+   if (nTargetHaps != freqData->nhaps || filtered){
       array_t *s;
       map<int,array_t*> multiSFS;
       int j;
@@ -717,8 +726,16 @@ array_t *sfs_window(FreqData * freqData, pair_t* snpIndex) {
 }
 */
 
+//Every spectrum statistic below needs at least two haplotypes. Below that
+//there is no pair to compare and no site can segregate, so the value is
+//undefined, not zero. Before this guard an n = 0 or n = 1 spectrum gave nan
+//for pi (0/0) but 0 for S, so S looked like a measured absence of variation.
+static bool too_few_haps(array_t *sfs) {
+   return (sfs == NULL || sfs->size - 1 < 2);
+}
+
 double pi_from_sfs(array_t *sfs) {
-   if (sfs == NULL) return UNDEFINED_STAT;
+   if (too_few_haps(sfs)) return UNDEFINED_STAT;
    double pi = 0;
    int n = sfs->size - 1;
    double denominator = n * (n - 1) * 0.5;
@@ -730,7 +747,7 @@ double pi_from_sfs(array_t *sfs) {
 }
 
 double fayWuH_from_sfs(array_t *sfs, double pi) {
-   if (sfs == NULL) return UNDEFINED_STAT;
+   if (too_few_haps(sfs)) return UNDEFINED_STAT;
    if (pi < 0) {
       pi = pi_from_sfs(sfs);
    }
@@ -738,7 +755,7 @@ double fayWuH_from_sfs(array_t *sfs, double pi) {
 }
 
 double thetaH_from_sfs(array_t *sfs) {
-   if (sfs == NULL) return UNDEFINED_STAT;
+   if (too_few_haps(sfs)) return UNDEFINED_STAT;
    double thetaH = 0;
    int n = sfs->size - 1;
    double denominator = n * (n - 1) * 0.5;
@@ -750,7 +767,7 @@ double thetaH_from_sfs(array_t *sfs) {
 }
 
 double tajimaD_from_sfs(array_t *sfs, double pi, double S) {
-   if (sfs == NULL) return UNDEFINED_STAT;
+   if (too_few_haps(sfs)) return UNDEFINED_STAT;
    if (pi < 0) {
       pi = pi_from_sfs(sfs);
    }
@@ -822,7 +839,7 @@ double tajimaD_from_sfs(array_t *sfs, double pi, double S) {
 //and undeclared in the header -- evidently the intended fix, never wired up.
 //Folded into this function rather than left as a second copy.)
 double segsites(array_t *sfs) {
-   if (sfs == NULL) return UNDEFINED_STAT;
+   if (too_few_haps(sfs)) return UNDEFINED_STAT;
    double s = 0;
    int n = sfs->size - 1;
    for (int i = 1; i < n; i++) {
@@ -852,6 +869,20 @@ double calc_e1(int n, double a1) {
 
 double calc_e2(int n, double a1, double a2) {
    return ( (2.0 * n * n + 2.0 * n + 6.0) / (9.0 * n * (n - 1)) - (n + 2) / (n * a1) + a2 / (a1 * a1)) / (a1 * a1 + a2);
+}
+
+//pi, S and Fay and Wu's H (pi - thetaH) are sums over the sites of a window.
+//When projection to TARGET_N drops sites observed in fewer than TARGET_N
+//haplotypes, the sum covers only nUsed of the window's nSites sites and falls
+//as missingness rises. Multiplying by nSites / nUsed estimates the sum over
+//every site in the window, assuming the dropped sites resemble the kept ones
+//(missingness unrelated to genotype). Tajima's D is a ratio and must NOT be
+//computed from rescaled values: its variance term treats S as the number of
+//segregating sites actually observed, so callers apply this only after D has
+//been computed from the raw pi and S.
+double rescale_sum_stat(double stat, int nSites, int nUsed) {
+   if (std::isnan(stat) || nUsed <= 0 || nUsed >= nSites) return stat;
+   return stat * ((double)nSites / nUsed);
 }
 
 int numSitesInDataWin(pair_t* win) {

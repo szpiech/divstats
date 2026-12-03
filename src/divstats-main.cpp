@@ -385,11 +385,17 @@ int main(int argc, char *argv[])
   //output, nothing downstream could even detect it. One value is now chosen
   //for the entire run.
   //
-  //The default is the largest n every site can reach, nhaps - maxMissing,
-  //which discards no site. That value is set by the single worst-covered site
-  //in the file, so on real data it can be far below the typical site's n; the
-  //report below shows what raising it with --target-n would cost in sites, so
-  //the trade is visible rather than buried.
+  //The default is the largest n reachable by 99.9% of sites (see below), not
+  //the largest n every site can reach, which the single worst-covered site in
+  //the file would set. The report below shows both, so the trade is visible.
+  //
+  //Neither rule can rescue data where more than 0.1% of sites are observed in
+  //fewer than two haplotypes: the default then resolves to 0 or 1, and no
+  //spectrum statistic is defined at n < 2. That case is refused below rather
+  //than run, because TARGET_N == 0 is also how --window-n-sub asks for the
+  //per-window minimum, and a default of 0 used to drop silently into that
+  //mode, where nearly every window has a site with nothing called. The run
+  //then reported pi, D and H as undefined and S as 0 in almost every window.
   int TARGET_N = params.getIntFlag(ARG_TARGET_N);
   bool WINDOW_N = params.getBoolFlag(ARG_WINDOW_N_SUB);
   bool TARGET_N_EXPLICIT = (TARGET_N > 0);
@@ -432,6 +438,40 @@ int main(int argc, char *argv[])
     //buys back that sample. The all-sites value is printed below so it can be
     //restored exactly with --target-n.
     TARGET_N = nKeep999;
+  }
+
+  //Only pi, S, D and H use the projected spectrum; EHH, pik and the
+  //SweepFinder export do not, so a sparse file is not refused for those.
+  bool NEED_SFS = (CALC_PI || CALC_S || CALC_TAJ_D || CALC_FAY_WU_H);
+  if (NEED_SFS && SFS_SUB && !WINDOW_N && TARGET_N < 2) {
+    if (TARGET_N_EXPLICIT) {
+      cerr << "ERROR: --target-n must be at least 2; pi, S, D and H are undefined "
+           << "for fewer than 2 haplotypes.\n";
+    }
+    else {
+      long below2 = 0;
+      for (int i = 0; i < freqData->nloci; i++) if (perSite[i] < 2) below2++;
+      char buf[64];
+      snprintf(buf, sizeof(buf), "%.2f%%", 100.0 * below2 / freqData->nloci);
+      cerr << "ERROR: The default sample size resolves to n = " << TARGET_N << ".\n"
+           << "  " << below2 << " of " << freqData->nloci << " sites (" << buf
+           << ") are observed in fewer than 2 haplotypes, more than\n"
+           << "  the default may exclude (0.1% of sites, none in a file under 1000 sites).\n"
+           << "  Choose n with --target-n. Sites observed in fewer than n haplotypes are\n"
+           << "  then excluded, and the window sums pi, S and H are rescaled for them.\n"
+           << "  Sites usable at each n:\n";
+      //n = 2, 4, 8, ... and the full sample size
+      vector<int> show;
+      for (int n = 2; n < freqData->nhaps; n *= 2) show.push_back(n);
+      show.push_back(freqData->nhaps);
+      for (unsigned int k = 0; k < show.size(); k++) {
+        //perSite is sorted ascending: everything from the first site reaching n is usable
+        long usable = perSite.end() - lower_bound(perSite.begin(), perSite.end(), show[k]);
+        snprintf(buf, sizeof(buf), "    n = %-5d %6.2f%%\n", show[k], 100.0 * usable / freqData->nloci);
+        cerr << buf;
+      }
+    }
+    return 1;
   }
 
   //true when some site cannot reach the target and will be dropped

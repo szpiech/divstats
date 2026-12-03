@@ -9,7 +9,7 @@ in windows defined either by a number of SNPs or by physical distance.
 
 ## Version
 
-    divstats --version        # prints e.g. 2.0.0 on stdout, exits 0
+    divstats --version        # prints e.g. 2.1.0 on stdout, exits 0
 
 ## Build
 
@@ -176,7 +176,7 @@ to `<out>.divstats.log`.
 
 | flag | column(s) | meaning |
 |---|---|---|
-| `--pi` | `pi` | mean pairwise differences per window |
+| `--pi` | `pi` | mean pairwise differences, summed over the window's sites (not per bp) |
 | `--s` | `S` | segregating sites (fractional when subsampling) |
 | `--d` | `D` | Tajima's *D*; `nan` where `S` < 1, see below |
 | `--h` | `H` | Fay & Wu's *H* |
@@ -252,6 +252,26 @@ than `N` haplotypes — they cannot be projected upward. Whenever any site is
 excluded, including under the default, the number that actually contributed
 appears in an `nSNPsUsed` column.
 
+The sample size must be at least 2, since no spectrum statistic is defined
+for fewer haplotypes. If more than 0.1% of sites are observed in fewer than 2
+haplotypes, the default resolves to 0 or 1 and divstats stops with an error
+that lists the fraction of sites usable at several values of `n`. Choose one
+with `--target-n`. Up to 2.0.0 such a run went ahead: a default of 0 was
+treated as `--window-n-sub`, nearly every window held a site with nothing
+called, and π, *D* and *H* were `nan` and `S` was 0 in almost every window.
+`--target-n` below 2 is refused for the same reason. This applies only when
+`--pi`, `--s`, `--d` or `--h` is requested.
+
+`pi`, `S` and `H` are sums over the sites of a window. When sites are
+excluded, each is multiplied by `nSNPs / nSNPsUsed`, so it estimates the sum
+over every site in the window and does not fall as missingness rises. This
+assumes the excluded sites resemble the kept ones, which holds when
+missingness is unrelated to genotype. The value before rescaling is
+`pi * nSNPsUsed / nSNPs`. Tajima's *D* is not rescaled. It is computed from
+the raw π and `S`, because its variance term treats `S` as the number of
+segregating sites actually observed. Partition columns are rescaled by
+their own usable-site counts.
+
 `--window-n-sub` restores the pre-2.0.0 per-window minimum. It maximises each
 window's `n` in isolation, but the windows are then not comparable.
 `--const-n-sub` is accepted and does nothing; it is the default.
@@ -263,16 +283,24 @@ size. For statistics that do not use the spectrum (EHH and its variants),
 ## Missing data
 
 Per-site sample size varies with missingness, so windows are not directly
-comparable unless the sample size is held fixed. By default divstats projects
-each window's spectrum down to that window's minimum sample size
-(hypergeometric subsampling).
+comparable unless the sample size is held fixed. divstats projects each
+site's spectrum to one sample size for the whole run by hypergeometric
+subsampling (see [Sample size](#sample-size)).
 
-- default — project to the per-window minimum
-- `--const-n-sub` — project to a single global sample size instead, so all
-  windows share one *n*
-- `--no-sfs-sub` — no projection; each site contributes at its own sample size
+- default: project to the largest `n` reached by 99.9% of sites
+- `--target-n N`: project to `N`, excluding sites observed in fewer than `N`
+  haplotypes, with `pi`, `S` and `H` rescaled for the excluded sites
+- `--window-n-sub`: project each window to its own minimum (the pre-2.0.0
+  default), so windows are not comparable
+- `--no-sfs-sub`: no projection. Each site's derived-allele count is placed
+  in a spectrum of the full sample size. This treats missing alleles as
+  ancestral, which lowers the derived-allele frequency at every site with a
+  missing genotype and distorts π, `S`, *D* and *H*
+- `--const-n-sub`: accepted and does nothing (it is the default)
 
-Only `pi`, `S`, `D` and `H` are affected; EHH and `pik` are not.
+Only `pi`, `S`, `D` and `H` are affected. EHH and `pik` are not, but `pik`
+uses only haplotypes with no missing allele anywhere in the window, so it is
+undefined in most windows once missingness is high.
 
 ## Output
 
@@ -281,7 +309,8 @@ Tab-separated, to `<out>.divstats.out`:
     chr  start  end  nbps  nSNPs  <statistic columns…>
 
 `start`/`end` are the window's first and last SNP positions, `nbps` its span,
-`nSNPs` the sites it contains. Undefined windows are written as `-999`.
+`nSNPs` the sites it contains. Undefined statistics are written as `nan`
+(see `--na-string`).
 
 ## Run log
 
@@ -328,7 +357,9 @@ without losing anything.
 ## Reproducibility
 
 Statistics changed in 2.0.0 for any input with missing genotypes — see
-`CHANGELOG.md`. Do not pool output across that boundary. `divstats --version`
+`CHANGELOG.md`. Do not pool output across that boundary. In 2.1.0, π, `S`
+and *H* changed again wherever the projection excludes sites, and *D* where
+the target equals the full sample size. `divstats --version`
 prints the version on stdout, and every run also records it in
 `<out>.divstats.log`, so keep one or the other with your results.
 

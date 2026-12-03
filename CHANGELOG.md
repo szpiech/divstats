@@ -1,5 +1,68 @@
 # Changelog
 
+## 2.1.0
+
+**`pi`, `S` and `H` change value whenever the projection excludes sites**, that
+is, under `--target-n` above the smallest per-site sample size, and under the
+default when it drops its 0.1% of sites. Tajima's *D* does not change. Output
+on data with no missing genotypes, or where no site is excluded, is unchanged.
+
+### Changed
+
+- **Window sums are rescaled for excluded sites.** `pi`, `S` and `H` are sums
+  over the sites of a window, so excluding sites below the target sample size
+  lowered them in proportion to local missingness. Each is now multiplied by
+  `nSNPs / nSNPsUsed`, and partition columns by their own usable-site counts.
+  *D* is computed from the raw π and `S` before rescaling, because its
+  variance term treats `S` as the number of segregating sites observed.
+  Rescaling the inputs would push *D* away from zero, by up to a factor of
+  about √(`nSNPs / nSNPsUsed`) in windows with few segregating sites.
+  On the regression fixtures the change is at most 0.5% (`covtail-default`)
+  and 12.4% (`target-n`), and every rescaled value equals the 2.0.0 value
+  times `nSNPs / nSNPsUsed` to the printed precision.
+
+### Fixed
+
+- **A target equal to the full sample size did not exclude sites.**
+  `sfs_window` used the filtered site list only when the target differed from
+  the number of haplotypes. At a target equal to it, every site in the window
+  went into the spectrum, including those excluded for missing genotypes,
+  with their missing alleles counted as ancestral, while `nSNPsUsed` reported
+  them as dropped. This affected `--target-n` set to the full sample size and
+  the default whenever 0.1% or fewer of sites have a missing genotype. On the
+  `missing` fixture at `--target-n 16`, π moved by up to 17% in either
+  direction. The new `target-n-full` case checks it against a direct
+  calculation.
+- **A default sample size below 2 ran silently.** When more than 0.1% of sites
+  are observed in fewer than 2 haplotypes, the default target resolves to 0 or
+  1. Because `TARGET_N == 0` is also how `--window-n-sub` requests the
+  per-window minimum, a default of 0 switched the run into that mode, and the
+  startup message reported all sites as usable. Under heavy missingness nearly
+  every window then held a site with nothing called, so π, *D* and *H* were
+  `nan` and `S` was 0 in almost every window. divstats now stops with an error
+  listing the fraction of sites usable at several values of `n`, and asks for
+  `--target-n`. An explicit `--target-n` below 2 is refused too. Runs that
+  request none of `--pi`, `--s`, `--d` and `--h` are not affected.
+- **`S` was 0, not undefined, for fewer than 2 haplotypes.** π, θ_H, *D* and
+  *H* returned `nan` for a spectrum with n < 2, but `S` returned 0, which reads
+  as a measured absence of variation. All five are now undefined there. This
+  can still occur under `--window-n-sub`.
+
+### Documentation
+
+- README "Missing data" described the 1.x behaviour (per-window minimum as the
+  default, `--const-n-sub` as an option) and contradicted "Sample size". It now
+  matches 2.0.0. It also said `--no-sfs-sub` lets each site contribute at its
+  own sample size. In fact each site's derived count goes into a spectrum of
+  the full sample size, which treats missing alleles as ancestral, as the
+  `--help` text says.
+- README "Output" said undefined statistics are written as `-999`. They are
+  written as `nan` (see `--na-string`).
+- `--help` for `--target-n` described the exclude-nothing default replaced in
+  2.0.0. A comment in `divstats-main.cpp` described it too.
+- The `--pi` entry in README "Statistics" now says π is summed over sites, not
+  given per bp.
+
 ## 2.0.0
 
 **Statistics computed on data with missing genotypes have changed value.**

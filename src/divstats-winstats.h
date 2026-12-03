@@ -51,6 +51,7 @@ double ehh_from_hfs(HaplotypeFrequencySpectrum *hfs);
 double ehhk_from_hfs(HaplotypeFrequencySpectrum *hfs, int k);
 
 double segsites(array_t *sfs);
+double rescale_sum_stat(double stat, int nSites, int nUsed);
 double calc_a1(int n);
 double calc_a2(int n);
 double calc_e1(int n, double a1);

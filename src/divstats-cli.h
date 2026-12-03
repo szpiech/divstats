@@ -6,7 +6,11 @@
 //interface IS its numbers, that is a breaking change, and a major version is
 //the only signal strong enough to stop someone pooling 1.0.0 and 2.0.0
 //output in one analysis.
-const string VERSION = "2.0.0";
+//
+//2.1.0: pi, S and H change value only where the projection excludes sites
+//(rescaling, and the full-sample-size exclusion fix), and D only through that
+//fix. See CHANGELOG.md.
+const string VERSION = "2.1.0";
 
 const string PREAMBLE = "\n\
 divstats v" + VERSION + " -- window-based diversity statistics\n\
@@ -76,9 +80,11 @@ const int DEFAULT_TARGET_N = 0;
 const string HELP_TARGET_N = "Project every window's spectrum to exactly this many haplotypes.\n\
 \tSites observed in fewer than this are excluded (they cannot be\n\
 \tprojected upward), and the count that contributed is reported in the\n\
-\tnSNPsUsed column. The default is the largest n every site in the file\n\
-\tcan reach, which excludes nothing but is set by the single worst\n\
-\tcovered site; the startup message reports what raising it would cost.";
+\tnSNPsUsed column; pi, S and H are then rescaled by nSNPs / nSNPsUsed\n\
+\tso they estimate the sum over every site in the window (D is not).\n\
+\tMust be at least 2. The default is the largest n reached by 99.9% of\n\
+\tsites; if more than 0.1% of sites have fewer than 2 haplotypes called,\n\
+\tdivstats stops and asks for --target-n.";
 
 const string ARG_WINDOW_N_SUB = "--window-n-sub";
 const bool DEFAULT_WINDOW_N_SUB = false;

@@ -147,6 +147,13 @@ build_fixtures() {
               printf "\n"}' "$SCRATCH/core.vcf" > "$SCRATCH/core.tped"
 
   gzip -c "$SCRATCH/missing.vcf" > "$SCRATCH/missing.vcf.gz"
+
+  # missing.vcf with the 50th site uncalled in every sample. One site of 400
+  # observed in no haplotype is enough to send the default target to n = 0,
+  # which divstats must refuse rather than run (see the reject-default-n0 case).
+  awk 'BEGIN{OFS="\t"} /^#/ {print; next}
+       {v++; if (v==50) for (i=10;i<=NF;i++) $i="./."; print}' \
+      "$SCRATCH/missing.vcf" | gzip -c > "$SCRATCH/onegap.vcf.gz"
   gzip -c "$SCRATCH/hemi.vcf"    > "$SCRATCH/hemi.vcf.gz"
 
   # Malformed inputs, for the reject cases. Both used to be accepted silently
@@ -365,6 +372,24 @@ define_case window-n-sub      table -- --vcf "$M" --sites --winsize 100 --winste
 # An explicit target above the global minimum. Sites too sparse to reach it are
 # excluded, which is what nSNPsUsed reports -- a column that appears only here.
 define_case target-n          table -- --vcf "$M" --sites --winsize 100 --winstep 100 --pi --s --d --h --target-n 14
+# A target equal to the full sample size (16 haplotypes here). Every site with
+# a missing genotype must be excluded, not added with its missing alleles
+# counted as ancestral, which 2.0.0 did whenever the target equalled nhaps.
+define_case target-n-full     table -- --vcf "$M" --sites --winsize 100 --winstep 100 --pi --s --d --h --target-n 16
+# pi, S and H in target-n and covtail-default are rescaled by nSNPs/nSNPsUsed;
+# D is computed from the raw sums and matches the pre-rescaling goldens. The
+# partition columns get the same rescaling from their own usable-site counts.
+define_case partition-target-n table -- --vcf "$M" --sites --winsize 100 --winstep 100 --partition 25 50 25 --pi --s --d --h --target-n 14
+# A default target below 2 used to fall silently into --window-n-sub mode and
+# report pi, D and H as nan and S as 0 in nearly every window. Now refused,
+# as is an explicit --target-n below 2.
+define_case reject-default-n0 reject "default sample size resolves to n = 0" 0 -- --vcf "$SCRATCH/onegap.vcf.gz" --sites --winsize 100 --winstep 100 --pi --s
+define_case reject-target-n1  reject "target-n must be at least 2"           0 -- --vcf "$M" --sites --winsize 100 --winstep 100 --pi --target-n 1
+# --window-n-sub on the same file: the first window's minimum n is 0, and every
+# spectrum statistic there, S included, must be nan rather than 0.
+define_case window-n-sub-gap  table -- --vcf "$SCRATCH/onegap.vcf.gz" --sites --winsize 100 --winstep 100 --pi --s --d --h --window-n-sub
+# Statistics that do not use the spectrum are not refused on a sparse file.
+define_case onegap-ehh        table -- --vcf "$SCRATCH/onegap.vcf.gz" --sites --winsize 100 --winstep 100 --ehh 20 --pmap
 define_case ehh-pmap          table -- --vcf "$C" --sites --winsize 100 --winstep 100 --ehh 20 50 --pmap
 define_case ehh-mapfile       table -- --vcf "$C" --sites --winsize 100 --winstep 100 --ehh 20 50 --map "$SCRATCH/core.map"
 # EHH subwindows placed by genetic distance. The two cases run the SAME cM
