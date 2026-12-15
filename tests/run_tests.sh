@@ -23,6 +23,8 @@ ROOT="$(cd "$HERE/.." && pwd)"
 BIN="$ROOT/src/divstats"
 EXPECTED="$HERE/expected"
 CORE="$HERE/data/core.vcf.gz"
+FIXTURE="$HERE/data/fixture.vcf.gz"
+POPMAP="$HERE/data/pops.tsv"
 DEFAULT_RTOL="1e-6"
 REGEN=0
 KEEP=0
@@ -182,6 +184,20 @@ build_fixtures() {
   awk '/^#/{print; next} {rec[++n]=$0}
        END{for(i=n;i>=1;i--) print rec[i]}' "$SCRATCH/core.vcf" \
      | gzip -c > "$SCRATCH/unsorted.vcf.gz"
+
+  # Per-population subsets of tests/data/fixture.vcf.gz, one VCF per population
+  # in tests/data/pops.tsv (sample<TAB>population). Every record is kept; only
+  # the sample columns of that population stay, in VCF order.
+  $GZCAT "$FIXTURE" > "$SCRATCH/fixture.vcf"
+  for pop in P1 P2 P3; do
+    awk -v pop="$pop" 'BEGIN{FS=OFS="\t"}
+         NR==FNR {p[$1]=$2; next}
+         /^##/ {print; next}
+         /^#CHROM/ {for (i=10;i<=NF;i++) keep[i]=(p[$i]==pop)}
+         {line=$1; for (i=2;i<=9;i++) line=line OFS $i
+          for (i=10;i<=NF;i++) if (keep[i]) line=line OFS $i
+          print line}' "$POPMAP" "$SCRATCH/fixture.vcf" > "$SCRATCH/fixture_$pop.vcf"
+  done
 }
 
 # --------------------------------------------------------------- comparators
@@ -456,6 +472,15 @@ define_case reject-multichr   reject "more than one chromosome" 0 -- --vcf "$SCR
 define_case reject-unsorted   reject "not sorted by position"   0 -- --vcf "$SCRATCH/unsorted.vcf.gz" --bp --winsize 5000 --winstep 5000 --pi
 define_case threads-4         table -- --vcf "$C" --sites --winsize 100 --winstep 100 --pi --s --d --h --threads 4
 # ===========================================================================
+
+# Per-population lock for P1a (one run computing every population must equal
+# these 2.1.0 runs on each population's subset VCF). fixture-all is the whole
+# file. Known and intended: 2.1.0 does not write the window holding the last
+# site, so each golden has 39 rows, not 40; P1a will change that.
+define_case fixture-all table -- --vcf "$FIXTURE" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 20
+define_case fixture-p1  table -- --vcf "$SCRATCH/fixture_P1.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
+define_case fixture-p2  table -- --vcf "$SCRATCH/fixture_P2.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
+define_case fixture-p3  table -- --vcf "$SCRATCH/fixture_P3.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --target-n 2
 
 golden_for() {   # thread-invariance shares sites-basic's golden
   case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; *) echo "$1" ;; esac
