@@ -2,46 +2,70 @@
 #include <cstdio>
 
 
-vector< pair_t* > *findAllWindows(MapData *mapData, int WINSIZE, int WINSTEP, bool USE_BP) {
+vector< pair_t* > *findAllWindows(MapData *mapData, int WINSIZE, int WINSTEP, bool USE_BP, long long LENGTH) {
 	vector< pair_t* > *windows = new vector< pair_t* >;
 	int numSnps = mapData->nloci;
 	if (USE_BP){
-		int endOfData = mapData->physicalPos[numSnps - 1];	
+		long long firstPos = mapData->physicalPos[0];
+		long long lastPos = mapData->physicalPos[numSnps - 1];
+		long long W = WINSIZE, T = WINSTEP;
 		int snpIndexStart = 0;
 
-		//Windows used to start at coordinate 0 whatever the data. A region
-		//beginning at 100 Mb with --winstep 1000 therefore emitted 100,000
-		//rows with no SNPs in them before the first informative window, each
-		//one calling findInclusiveSNPIndicies.
-		//
-		//Start instead at the EARLIEST window on the same grid that still
-		//reaches the first SNP. Windows overlap when WINSTEP < WINSIZE, so
-		//that is not the window containing firstPos but the first multiple of
-		//WINSTEP at or after firstPos - WINSIZE + 1: any earlier window ends
-		//before firstPos and is provably empty. Keeping the grid anchored at
-		//0 means every window that does contain data keeps the coordinates it
-		//had before, so only all-empty leading rows disappear.
-		int firstPos = mapData->physicalPos[0];
-		int firstStart = 0;
-		long lo = (long)firstPos - (long)WINSIZE + 1;
-		if (lo > 0) firstStart = (int)(((lo + WINSTEP - 1) / WINSTEP) * (long)WINSTEP);
+		//Where the windows start. Without --length, at the EARLIEST window on
+		//the grid that still reaches the first SNP (windows used to start at
+		//coordinate 0 whatever the data, so a region at 100 Mb emitted
+		//100,000 empty rows first). Windows overlap when WINSTEP < WINSIZE, so
+		//that is the first multiple of WINSTEP at or after
+		//firstPos - WINSIZE + 1: any earlier window ends before firstPos and
+		//is provably empty. The grid stays anchored at 0, so every window that
+		//holds data keeps its coordinates. With --length the region starts at
+		//coordinate 0 and every window of it is written, empty ones included.
+		long long firstStart = 0;
+		long long E = lastPos;       //the coordinate the last window must reach
+		if (LENGTH > 0) {
+			if (LENGTH - 1 > E) E = LENGTH - 1;
+		}
+		else {
+			long long lo = firstPos - W + 1;
+			if (lo > 0) firstStart = ((lo + T - 1) / T) * T;
+		}
 
-		for (int currWinStart = firstStart; currWinStart < endOfData; currWinStart += WINSTEP/*, currWinEnd += WINSTEP*/) {	
-			if(currWinStart+WINSIZE-1 >= endOfData) break;
-			//Find SNP index boundaries for the whole window
-			pair_t *snps = findInclusiveSNPIndicies(snpIndexStart, currWinStart, WINSIZE, mapData);
+		//Every window that ends before E is written, and then the next one if
+		//it starts at or before E. 2.1.0 wrote only the first kind, which
+		//dropped the window holding the last site. At most one window is
+		//added: with overlapping windows, later windows that also hold the
+		//last site are not written.
+		for (long long s = firstStart; ; s += T) {
+			long long e = s + W - 1;
+			if (e >= E && s > E) break;
+			pair_t *snps = findInclusiveSNPIndicies(snpIndexStart, s, WINSIZE, mapData);
 			windows->push_back(snps);
 			snpIndexStart = snps->start;
+			if (e >= E) break;
 		}
 	}
 	else{//USE_SITES
-		for (int i = 0; i < numSnps; i += WINSTEP){
-			if (i+WINSIZE-1 >= numSnps) break;
+		//Full windows first, as in 2.1.0.
+		int i = 0;
+		int lastEnd = -1;
+		for (; i + WINSIZE - 1 < numSnps; i += WINSTEP){
 			pair_t* snps = new pair_t;
 			snps->start = i;
 			snps->end = i+WINSIZE-1;
 			snps->winStart = mapData->physicalPos[i];
 			snps->winEnd = mapData->physicalPos[i+WINSIZE-1];
+			windows->push_back(snps);
+			lastEnd = snps->end;
+		}
+		//Then the next window, holding the records that remain, unless the
+		//last one written already reaches the last record or the next window
+		//begins after it.
+		if (lastEnd < numSnps - 1 && i <= numSnps - 1) {
+			pair_t* snps = new pair_t;
+			snps->start = i;
+			snps->end = numSnps - 1;
+			snps->winStart = mapData->physicalPos[i];
+			snps->winEnd = mapData->physicalPos[numSnps - 1];
 			windows->push_back(snps);
 		}
 	}
@@ -497,15 +521,23 @@ string int2str(int i) {
 	return string(buffer);
 }
 
-vector< pair_t* > *getPartitionWindows(int snpStart, int winStart, vector<int> &PARTITIONS, MapData *mapData, bool USE_BP) {
+vector< pair_t* > *getPartitionWindows(int snpStart, long long winStart, vector<int> &PARTITIONS, MapData *mapData, bool USE_BP) {
 	vector< pair_t* > *partition_windows = new vector< pair_t* >;
 	if (USE_BP){
 		int partitionSnpIndexStart = snpStart;
-		int partitionCurrWinStart = winStart;
+		long long partitionCurrWinStart = winStart;
 		for (int i = 0; i < PARTITIONS.size(); i++) {
 			pair_t *partition_snps = findInclusiveSNPIndicies(partitionSnpIndexStart, partitionCurrWinStart, PARTITIONS[i], mapData);
 			partition_windows->push_back(partition_snps);
-			partitionSnpIndexStart = partition_snps->end;
+			//The next partition's records come after this one's. This used to
+			//pass partition_snps->end, which for an EMPTY partition is
+			//start - 1: -1 when the window holds the first record of the input
+			//outside its first partition, so the next search began at
+			//physicalPos[-1] and read outside the array (nan or a wrong value
+			//in the partition columns, differing from run to run). An empty
+			//partition passes its own start on, which is where the next record
+			//is.
+			partitionSnpIndexStart = (partition_snps->end >= partition_snps->start) ? partition_snps->end + 1 : partition_snps->start;
 			partitionCurrWinStart += PARTITIONS[i];
 		}
 	}
@@ -525,12 +557,11 @@ vector< pair_t* > *getPartitionWindows(int snpStart, int winStart, vector<int> &
 	return partition_windows;
 }
 
-vector< pair_t* > *getEHHWindows(int snpStart, int winStart, int WINSIZE, vector<int> &EHH_WINS, MapData *mapData, bool USE_BP) {
+vector< pair_t* > *getEHHWindows(int snpStart, long long winStart, int WINSIZE, vector<int> &EHH_WINS, MapData *mapData, bool USE_BP) {
 	vector< pair_t* > *ehh_windows = new vector< pair_t* >;
 	if(USE_BP){
-		int currWinStart = winStart;
 		for (int i = 0; i < EHH_WINS.size(); i++) {
-			pair_t *snps = findInclusiveSNPIndicies(snpStart, ( winStart + (WINSIZE * 0.5) - (EHH_WINS[i] * 0.5) ) , EHH_WINS[i], mapData);
+			pair_t *snps = findInclusiveSNPIndicies(snpStart, (long long)( winStart + (WINSIZE * 0.5) - (EHH_WINS[i] * 0.5) ) , EHH_WINS[i], mapData);
 			ehh_windows->push_back(snps);
 		}
 	}
@@ -552,16 +583,19 @@ vector< pair_t* > *getEHHWindows(int snpStart, int winStart, int WINSIZE, vector
 					snps->end = int(mid + (EHH_WINS[i] * 0.5));
 				}
 			}
-			ehh_windows->push_back(snps);
+			//A partly filled last window (--sites) keeps the nominal place of
+			//its sub-windows, which may reach past the last record.
+			if (snps->end >= mapData->nloci) snps->end = mapData->nloci - 1;
+ehh_windows->push_back(snps);
 		}
 	}
 	return ehh_windows;
 }
 
 
-pair_t* findInclusiveSNPIndicies(int startSnpIndex, int currWinStart, int WINSIZE, MapData* mapData) {
+pair_t* findInclusiveSNPIndicies(int startSnpIndex, long long currWinStart, int WINSIZE, MapData* mapData) {
 
-	int currWinEnd = currWinStart + WINSIZE - 1;
+	long long currWinEnd = currWinStart + WINSIZE - 1;
 	int endSnpIndex = startSnpIndex;
 	int numSnps = mapData->nloci;
 

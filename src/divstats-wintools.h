@@ -54,14 +54,17 @@ struct work_order_t
     int *nSitesUsed;
 };
 
-pair_t* findInclusiveSNPIndicies(int startSnpIndex, int currWinStart, int WINSIZE, MapData* mapData);
+pair_t* findInclusiveSNPIndicies(int startSnpIndex, long long currWinStart, int WINSIZE, MapData* mapData);
 
-vector< pair_t* > *findAllWindows(MapData *mapData, int WINSIZE, int WINSTEP, bool USE_BP);
+//Windows are placed in the coordinates of mapData->physicalPos, which main has
+//already shifted by --win-anchor. LENGTH > 0 (--bp only) makes the windows
+//cover a region of that many bp starting at coordinate 0.
+vector< pair_t* > *findAllWindows(MapData *mapData, int WINSIZE, int WINSTEP, bool USE_BP, long long LENGTH = 0);
 void releaseAllWindows(vector< pair_t* > *windows);
 
-vector< pair_t* > *getPartitionWindows(int snpStart, int winStart, vector<int> &PARTITIONS, MapData *mapData, bool USE_BP);
+vector< pair_t* > *getPartitionWindows(int snpStart, long long winStart, vector<int> &PARTITIONS, MapData *mapData, bool USE_BP);
 
-vector< pair_t* > *getEHHWindows(int snpStart, int winStart, int WINSIZE, vector<int> &EHH_WINS, MapData *mapData, bool USE_BP);
+vector< pair_t* > *getEHHWindows(int snpStart, long long winStart, int WINSIZE, vector<int> &EHH_WINS, MapData *mapData, bool USE_BP);
 
 //Output column names, in the order calc_stats fills results[][]. A pure
 //function of the command line, so main can write the header before any
