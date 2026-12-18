@@ -37,6 +37,7 @@ command line works and writes the same rows, plus at most one added last row.
   `nSNPs` can be below `--winsize`; drop it with `nSNPs < winsize` if you need
   full windows only. With `--winstep` > `--winsize` no row is added when the
   last site falls between two windows. An input of one record now gives one row.
+- `--sweepfinder` no longer leaves an empty `<out>.divstats.out`.
 
 ### Fixed
 
