@@ -212,6 +212,16 @@ build_fixtures() {
   printf 'nobody\tPZ\nP1_1\tP1\nP1_2\tP1\n'          > "$SCRATCH/pops_nosample.tsv"
   # a label error on a line whose sample is not in the VCF is still an error
   printf 'P1_1\tP1\nghost\tPX:\n'                    > "$SCRATCH/pops_ghost_colon.tsv"
+
+  # The toy with its first record moved to position 0.
+  awk 'BEGIN{OFS="\t"} /^#/{print; next} {if (++n==1) $2=0; print}' "$HERE/data/toy.vcf" > "$SCRATCH/toy_pos0.vcf"
+
+  # Where an output file should go, a directory instead: the file cannot be
+  # created. Each name is that of the reject case that uses it.
+  mkdir -p "$SCRATCH/reject-out-main.divstats.out" \
+           "$SCRATCH/reject-out-sites.sites.out" \
+           "$SCRATCH/reject-out-populations.populations.out" \
+           "$SCRATCH/reject-out-sites-nomap.sites.out"
 }
 
 # --------------------------------------------------------------- comparators
@@ -487,10 +497,10 @@ define_case reject-unsorted   reject "not sorted by position"   0 -- --vcf "$SCR
 define_case threads-4         table -- --vcf "$C" --sites --winsize 100 --winstep 100 --pi --s --d --h --threads 4
 # ===========================================================================
 
-# Per-population lock for P1a (one run computing every population must equal
-# these 2.1.0 runs on each population's subset VCF). fixture-all is the whole
-# file. Known and intended: 2.1.0 does not write the window holding the last
-# site, so each golden has 39 rows, not 40; P1a will change that.
+# Per-population lock (one run computing every population must equal a run on
+# each population's subset VCF). fixture-all is the whole file. 2.1.0 did not
+# write the window holding the last site; these goldens are 2.1.0's results
+# with that window added (40 rows).
 define_case fixture-all table -- --vcf "$FIXTURE" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 20
 define_case fixture-p1  table -- --vcf "$SCRATCH/fixture_P1.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
 define_case fixture-p2  table -- --vcf "$SCRATCH/fixture_P2.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
@@ -498,8 +508,8 @@ define_case fixture-p3  table -- --vcf "$SCRATCH/fixture_P3.vcf" --bp --winsize 
 
 # ----------------------------------------------------------------------------
 # 2.2.0: population map, per-population statistics, last window, --length,
-# --win-anchor, --nsites, --missing. Every input is tests/data (the visible
-# fixture: simulated VCF, its map, and the five-record toy example).
+# --win-anchor, --nsites, --missing. Every input is tests/data (the simulated
+# fixture: VCF and map, and the five-record toy example).
 TOY="$HERE/data/toy.vcf"
 TOYPOPS="$HERE/data/toy_pops.tsv"
 FXB="--bp --winsize 50000 --winstep 50000 --pi --s --d --h"
@@ -547,7 +557,7 @@ define_case log-map          log "^  P3	1	2	2	0	1" 0 -- $TOYB
 define_case log-anchor       log "^window anchor: 1"        0 -- $TOYB --win-anchor 1
 define_case log-length       log "^region length: 20"       0 -- $TOYB --length 20
 
-# every new error (spec section 9); none may leave an output file
+# every error added in 2.2.0; none may leave an output file
 RJ="--vcf $TOY --bp --winsize 10 --winstep 10 --pi --target-n 2"
 RM="--vcf $TOY --popmap $TOYPOPS --bp --winsize 10 --winstep 10 --pi"
 define_case reject-popmap-tped     reject "--popmap needs --vcf; a TPED file has no sample names" 0 -- --tped "$SCRATCH/core.tped" --popmap $TOYPOPS --sites --winsize 10 --winstep 10 --pi
@@ -588,6 +598,31 @@ define_case reject-default-n-pop   reject "The default sample size for populatio
 define_case reject-default-n-hint  reject "Choose n with --target-n P4=N" 0 -- --vcf $FIXTURE --popmap $POPMAP $FXB
 define_case reject-length-short    reject "--length 1000000 is shorter than the position of the last site \\(1:1999966\\)" 0 -- $FXP $FXB $TNL --length 1000000
 define_case reject-anchor1-N-plus1 reject "--length 1999965 is shorter than the position of the last site \\(1:1999966\\)" 0 -- $FXP $FXB $TNL --win-anchor 1 --length 1999965
+# an option given twice, for the options added in 2.2.0 as well
+define_case reject-dup-target-n    reject "Duplicate --target-n found" 0 -- $RM --target-n P1=2 --target-n P1=2
+define_case reject-dup-anchor      reject "Duplicate --win-anchor found" 0 -- $RJ --win-anchor 1 --win-anchor 1
+# a record at position 0 cannot be placed with --win-anchor 1 (--win-anchor 0 accepts it)
+define_case reject-anchor1-pos0    reject "the record at toy:0 cannot be placed with --win-anchor 1" 0 -- --vcf "$SCRATCH/toy_pos0.vcf" --popmap $TOYPOPS --bp --winsize 10 --winstep 10 --win-anchor 1 --pi --target-n 2
+define_case toy-pos0-anchor0       table -- --vcf "$SCRATCH/toy_pos0.vcf" --popmap $TOYPOPS --bp --winsize 10 --winstep 10 --pi --s --d --h --target-n 2 --nsites --missing
+# an output file that cannot be created is reported before any data are read,
+# and no output file of the run is left behind (the cases' own directories sit
+# where the named file would go)
+define_case reject-out-main        reject "Failed to open .*reject-out-main.divstats.out for writing" 0 -- $RM --target-n 2
+define_case reject-out-sites       reject "Failed to open .*reject-out-sites.sites.out for writing" 0 -- $RM --target-n 2 --nsites
+define_case reject-out-populations reject "Failed to open .*reject-out-populations.populations.out for writing" 0 -- $RM --target-n 2 --missing
+define_case reject-out-sites-nomap reject "Failed to open .*reject-out-sites-nomap.sites.out for writing" 0 -- $RJ --nsites
+# --target-n list order is independent of --populations order (nhaps in the
+# table, target_n in the log)
+TNO="--vcf $FIXTURE --popmap $POPMAP $FXB"
+define_case map-tn-reordered  table -- $TNO --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case map-tn-partial    table -- $TNO --populations P1,P2 --target-n P2=10
+define_case map-tn-reversed   table -- $TNO --populations P3,P1,P2 --target-n P1=8,P2=8,P3=2
+define_case log-tn-reordered  log $'^  P2\t15\t30\t10\t' 0 -- $TNO --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case log-tn-reordered-p1 log $'^  P1\t7\t14\t8\t' 0 -- $TNO --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case log-tn-partial    log $'^  P1\t7\t14\t12\t' 0 -- $TNO --populations P1,P2 --target-n P2=10
+define_case log-tn-reversed   log $'^  P1\t7\t14\t8\t' 0 -- $TNO --populations P3,P1,P2 --target-n P1=8,P2=8,P3=2
+# the help shows no placeholder default for the two map options
+define_case usage-popmap-nodefault usage "!__popmapfile|__allpopulations" 0 -- --help
 # usage text for the new options
 define_case usage-popmap     usage "--popmap <string>"   0 -- --help
 define_case usage-populations-section usage "^Populations$" 0 -- --help
@@ -657,7 +692,13 @@ run_one() {
       sed 's/^/    /' "$out.err" | head -3
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
-    if ! cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE -e "$tolcol"; then
+    # a pattern starting with "!" must NOT appear
+    if [ "${tolcol:0:1}" = "!" ]; then
+      if cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE -e "${tolcol:1}"; then
+        printf "  FAIL  %-18s exit %d as expected, but output matches /%s/\n" "$name" "$rc" "${tolcol:1}"
+        FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+      fi
+    elif ! cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE -e "$tolcol"; then
       printf "  FAIL  %-18s exit %d as expected, but output does not match /%s/\n" "$name" "$rc" "$tolcol"
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
@@ -686,8 +727,10 @@ run_one() {
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
     # a refused run leaves no output file behind
-    if ls "$out".*.out >/dev/null 2>&1; then
-      printf "  FAIL  %-18s refused, but wrote %s\n" "$name" "$(ls "$out".*.out | head -1)"
+    # (directories are skipped: some cases plant one where an output file would go)
+    left="$(find "$SCRATCH" -maxdepth 1 -type f -name "$name.*.out" | head -1)"
+    if [ -n "$left" ]; then
+      printf "  FAIL  %-18s refused, but wrote %s\n" "$name" "$left"
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
     printf "  ok    %-18s refused cleanly (exit %d)\n" "$name" $rc

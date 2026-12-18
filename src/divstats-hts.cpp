@@ -217,16 +217,20 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
               << " (FORMAT has no GT).\n";
          throw 0;
       }
-      //The ploidy is that of the samples being read: the array stride is the
-      //largest ploidy of any sample in the file, and a sample that is not
-      //computed must not decide it.
+      //Without a map the ploidy is the array stride, as in 2.1.0. With a map
+      //it is that of the samples being read: the stride is the largest ploidy
+      //of any sample in the file, and a sample that is not computed must not
+      //decide it.
       int stride = ngt / nsmpl;
-      int maxPloidy = 0;
-      for (int i = 0; i < nsmpl; i++) {
-         if (popOfSample[i] < 0) continue;
-         int32_t *g = R.gt + i * stride;
-         for (int j = stride - 1; j >= maxPloidy; j--) {
-            if (g[j] != bcf_int32_vector_end) { maxPloidy = j + 1; break; }
+      int maxPloidy = stride;
+      if (sel->useMap) {
+         maxPloidy = 0;
+         for (int i = 0; i < nsmpl; i++) {
+            if (popOfSample[i] < 0) continue;
+            int32_t *g = R.gt + i * stride;
+            for (int j = stride - 1; j >= maxPloidy; j--) {
+               if (g[j] != bcf_int32_vector_end) { maxPloidy = j + 1; break; }
+            }
          }
       }
       int wanted = HEMI ? 1 : 2;
@@ -249,9 +253,8 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
          if (popOfSample[i] < 0) continue;
          int32_t *g = R.gt + i * stride;
          for (int j = 0; j < wanted; j++) {
-            //a sample with fewer alleles than wanted is padded with
-            //vector_end, read as missing, as before
-            if (j >= stride) { w[wi++] = MISSING_ALLELE; continue; }
+            //a sample with fewer alleles than the stride is padded with
+            //vector_end, which reads as missing
             char allele;
             if (g[j] == bcf_int32_vector_end || bcf_gt_is_missing(g[j])) {
                allele = MISSING_ALLELE;

@@ -586,7 +586,7 @@ vector< pair_t* > *getEHHWindows(int snpStart, long long winStart, int WINSIZE, 
 			//A partly filled last window (--sites) keeps the nominal place of
 			//its sub-windows, which may reach past the last record.
 			if (snps->end >= mapData->nloci) snps->end = mapData->nloci - 1;
-ehh_windows->push_back(snps);
+			ehh_windows->push_back(snps);
 		}
 	}
 	return ehh_windows;

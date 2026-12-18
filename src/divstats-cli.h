@@ -180,7 +180,8 @@ const string HELP_WIN_ANCHOR = "Where --bp windows start. 0: window k covers pos
 \tk*winstep to k*winstep+winsize-1, as in every earlier version. 1: window k\n\
 \tcovers k*winstep+1 to k*winstep+winsize, as in ADZE and DSTAR, so a site at a\n\
 \tmultiple of --winsize is in the window that ends there. The start and end\n\
-\tcolumns show the window's first and last position either way. Requires --bp.";
+\tcolumns show the window's first and last position either way. A record at\n\
+\tposition 0 is an error with 1. Requires --bp.";
 
 const string ARG_NSITES = "--nsites";
 const bool DEFAULT_NSITES = false;

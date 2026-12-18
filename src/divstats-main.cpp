@@ -56,6 +56,23 @@ static bool isGoodInt(const string &str, int &value)
   return true;
 }
 
+//True when the file can be created (or, if it exists, opened for writing).
+//Nothing is left behind: a file that did not exist is removed again, and one
+//that did is not truncated.
+static bool canWriteFile(const string &path)
+{
+  bool existed;
+  {
+    ifstream probe(path.c_str());
+    existed = !probe.fail();
+  }
+  ofstream f(path.c_str(), ios::out | ios::app | ios::binary);
+  if (f.fail()) return false;
+  f.close();
+  if (!existed) remove(path.c_str());
+  return true;
+}
+
 //split at every separator, keeping empty pieces ("" gives one empty piece)
 static vector<string> splitAt(const string &s, char sep)
 {
@@ -69,8 +86,10 @@ static vector<string> splitAt(const string &s, char sep)
   return out;
 }
 
-//Reads the population map (spec p1a section 4.1). Lines are checked in file
-//order and the first failing one stops the run.
+//Reads the population map: one sample and its population label per line, any
+//run of spaces and tabs between them, LF or CRLF line endings, blank lines
+//skipped. Lines are checked in file order and the first failing one stops the
+//run.
 static void readPopMap(const string &path, SampleSelection *sel, vector<string> *popsInOrder)
 {
   ifstream fin(path.c_str());
@@ -143,10 +162,9 @@ struct PopRun {
   int *nSitesUsed;
   double *resultsBlock;
   double **results;
-  long missingCopies;
   PopRun() : nSamples(0), hap(NULL), freq(NULL), targetN(0), targetExplicit(false), nExcludeNone(0),
              nKeep999(0), canExclude(false), usable(0), excluded(0), nhapsUsed(NULL), nSitesUsed(NULL),
-             resultsBlock(NULL), results(NULL), missingCopies(0) {}
+             resultsBlock(NULL), results(NULL) {}
 };
 
 int main(int argc, char *argv[])
@@ -178,6 +196,9 @@ int main(int argc, char *argv[])
   params.addFlag(ARG_HEMI, DEFAULT_HEMI, "Input", HELP_HEMI);
   params.addFlag(ARG_POPMAP, DEFAULT_POPMAP, "Populations", HELP_POPMAP);
   params.addFlag(ARG_POPULATIONS, DEFAULT_POPULATIONS, "Populations", HELP_POPULATIONS);
+  //Their defaults only stand for "not given"; the help says so in words.
+  params.hideDefault(ARG_POPMAP);
+  params.hideDefault(ARG_POPULATIONS);
 
   // Window control flags
   params.addFlag(ARG_BP, DEFAULT_BP, "Windows", HELP_BP);
@@ -262,9 +283,9 @@ int main(int argc, char *argv[])
   string outfileBase = params.getStringFlag(ARG_OUTFILE);
   bool HEMI = params.getBoolFlag(ARG_HEMI);
   string popmapFilename = params.getStringFlag(ARG_POPMAP);
-  bool POPMAP = (popmapFilename.compare(DEFAULT_POPMAP) == 0) ? false : true;
+  bool POPMAP = params.wasGiven(ARG_POPMAP);
   string populationsArg = params.getStringFlag(ARG_POPULATIONS);
-  bool POPULATIONS_GIVEN = (populationsArg.compare(DEFAULT_POPULATIONS) == 0) ? false : true;
+  bool POPULATIONS_GIVEN = params.wasGiven(ARG_POPULATIONS);
   string targetNArg = params.getStringFlag(ARG_TARGET_N);
 
   // Window control
@@ -558,13 +579,34 @@ int main(int argc, char *argv[])
     ERROR = true;
   }
 
+  string outfile = outfileBase + ".divstats.out";
+  string sitesFile = outfileBase + ".sites.out";
+  string popsFile = outfileBase + ".populations.out";
+  string sfFilename = outfileBase + ".sweepfinder.out";
+
+  //Every output file of the run must be creatable, which is checked now so
+  //that an unwritable --out fails at once and not after the computation. The
+  //files themselves are created only once the data have been read and
+  //checked, so a refused run leaves no file behind.
+  if (!ERROR) {
+    vector<string> toWrite;
+    if (SWEEPFINDER) toWrite.push_back(sfFilename);
+    else {
+      toWrite.push_back(outfile);
+      if (NSITES) toWrite.push_back(sitesFile);
+      if (MISSING_OUT) toWrite.push_back(popsFile);
+    }
+    for (size_t i = 0; i < toWrite.size(); i++) {
+      if (!canWriteFile(toWrite[i])) {
+        cerr << "ERROR: Failed to open " << toWrite[i] << " for writing.\n";
+        ERROR = true;
+      }
+    }
+  }
+
   if (ERROR) {
     return 1;
   }
-
-  //Nothing below creates an output file until the data have been read and
-  //checked, so a refused run leaves no file behind.
-  string outfile = outfileBase + ".divstats.out";
 
   //---- population map -------------------------------------------------------
   SampleSelection sel;
@@ -658,8 +700,16 @@ int main(int argc, char *argv[])
 
   //--win-anchor 1 is defined as anchor 0 on every physical position reduced
   //by 1, with 1 added back to the window start and end when they are written.
-  //Subtracting here, once, is all the rest of the program needs.
+  //Subtracting here, once, is all the rest of the program needs. A record at
+  //position 0 would become -1 and fall in no window, so it is refused.
   if (WIN_ANCHOR == 1) {
+    for (int i = 0; i < mapData->nloci; i++) {
+      if (mapData->physicalPos[i] == 0) {
+        cerr << "ERROR: the record at " << mapData->chr << ":0 cannot be placed with --win-anchor 1; "
+             << "positions start at 1 with that anchor.\n";
+        return 1;
+      }
+    }
     for (int i = 0; i < mapData->nloci; i++) mapData->physicalPos[i] -= 1;
   }
 
@@ -882,7 +932,6 @@ int main(int argc, char *argv[])
     //uses for nothing else in this mode. It now goes to <out>.sweepfinder.out
     //alongside the other output.
     FreqData *freqData = pops[0].freq;
-    string sfFilename = outfileBase + ".sweepfinder.out";
     ofstream sfout(sfFilename.c_str(), ios::out | ios::binary);   //LF on every platform, as above
     if (sfout.fail()) {
       cerr << "ERROR: Failed to open " << sfFilename << " for writing.\n";
@@ -937,8 +986,8 @@ int main(int argc, char *argv[])
   for (int p = 0; p < nPops; p++) {
     PopRun &pr = pops[p];
     //per-window sample size actually used, and the number of sites that fed the
-    //spectrum -- the two things U6 says the output must carry if windows are to
-    //be interpreted at all
+    //spectrum -- the two things the output must carry if windows are to be
+    //interpreted at all
     pr.nhapsUsed  = new int[nWin];
     pr.nSitesUsed = new int[nWin];
     //One contiguous block, with the row pointers indexing into it, rather than
@@ -1011,26 +1060,29 @@ int main(int argc, char *argv[])
   //Input streams are left in text mode: that converts CRLF to LF for free on
   //Windows, and the parsers tolerate a stray '\r' anyway, since >> treats it
   //as whitespace and the getline results only feed field counting.
-  ofstream fout;
-  fout.open(outfile.c_str(), ios::out | ios::binary);
-  if (fout.fail()) {
-    cerr << "ERROR: Failed to open " << outfile << " for writing.\n";
-    return 1;
-  }
-  string sitesFile = outfileBase + ".sites.out";
-  string popsFile = outfileBase + ".populations.out";
-  ofstream fsites, fpops;
-  if (NSITES) {
-    fsites.open(sitesFile.c_str(), ios::out | ios::binary);
-    if (fsites.fail()) {
-      cerr << "ERROR: Failed to open " << sitesFile << " for writing.\n";
-      return 1;
+  //If one cannot be opened after all (the check above passed, so this is a
+  //race), the ones already opened are removed again.
+  ofstream fout, fsites, fpops;
+  {
+    vector<string> opened;
+    string failed;
+    fout.open(outfile.c_str(), ios::out | ios::binary);
+    if (fout.fail()) failed = outfile;
+    else opened.push_back(outfile);
+    if (failed.empty() && NSITES) {
+      fsites.open(sitesFile.c_str(), ios::out | ios::binary);
+      if (fsites.fail()) failed = sitesFile;
+      else opened.push_back(sitesFile);
     }
-  }
-  if (MISSING_OUT) {
-    fpops.open(popsFile.c_str(), ios::out | ios::binary);
-    if (fpops.fail()) {
-      cerr << "ERROR: Failed to open " << popsFile << " for writing.\n";
+    if (failed.empty() && MISSING_OUT) {
+      fpops.open(popsFile.c_str(), ios::out | ios::binary);
+      if (fpops.fail()) failed = popsFile;
+      else opened.push_back(popsFile);
+    }
+    if (!failed.empty()) {
+      cerr << "ERROR: Failed to open " << failed << " for writing.\n";
+      fout.close(); fsites.close(); fpops.close();
+      for (size_t i = 0; i < opened.size(); i++) remove(opened[i].c_str());
       return 1;
     }
   }

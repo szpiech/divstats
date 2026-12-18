@@ -43,8 +43,8 @@
 //sample is read and is population 0. With one (useMap), only the samples of the
 //chosen populations are read, in VCF order; the genotypes of the others are not
 //examined, so they cannot raise an error. The reader fills rowPop (the
-//population of each haplotype row) and nSamples, and stops with the spec's
-//errors when a chosen population has no sample in the VCF.
+//population of each haplotype row) and nSamples, and stops with an error
+//when a chosen population has no sample in the VCF.
 struct SampleSelection {
    bool useMap;
    string mapPath;
