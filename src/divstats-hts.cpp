@@ -285,7 +285,7 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
 
    if (sel->useMap) {
       cerr << "Loading " << nhaps << " haplotypes in " << sel->popLabels.size()
-           << " populations and " << nloci << " loci...\n";
+           << (sel->popLabels.size() == 1 ? " population and " : " populations and ") << nloci << " loci...\n";
    }
    else {
       cerr << "Loading " << nhaps << " haplotypes and " << nloci << " loci...\n";

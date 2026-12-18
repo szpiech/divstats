@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <climits>
 #include <cerrno>
+#include <sys/stat.h>
 
 using namespace std;
 
@@ -61,11 +62,10 @@ static bool isGoodInt(const string &str, int &value)
 //that did is not truncated.
 static bool canWriteFile(const string &path)
 {
-  bool existed;
-  {
-    ifstream probe(path.c_str());
-    existed = !probe.fail();
-  }
+  //existence is decided by stat(), not by opening for reading: a file that can
+  //be written but not read (mode 0200, an ACL) exists all the same
+  struct stat st;
+  bool existed = (stat(path.c_str(), &st) == 0);
   ofstream f(path.c_str(), ios::out | ios::app | ios::binary);
   if (f.fail()) return false;
   f.close();
@@ -1004,11 +1004,12 @@ int main(int argc, char *argv[])
     progress.start = time(NULL);
     progress.announced = false;
 
-    work_order_t *order;
+    work_order_t **orders = new work_order_t*[numThreads];
     pthread_t *peer = new pthread_t[numThreads];
     for (int i = 0; i < numThreads; i++)
     {
-      order = new work_order_t;
+      work_order_t *order = new work_order_t;
+      orders[i] = order;
       order->id = i;
       order->numStats = numStats;
       order->TARGET_N = pr.targetN;
@@ -1033,7 +1034,9 @@ int main(int argc, char *argv[])
     for (int i = 0; i < numThreads; i++)
     {
       pthread_join(peer[i], NULL);
+      delete orders[i];
     }
+    delete [] orders;
 
     if (progress.announced) cerr << "  done.\n";
     pthread_mutex_destroy(&progress.lock);
