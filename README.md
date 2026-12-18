@@ -9,7 +9,7 @@ in windows defined either by a number of SNPs or by physical distance.
 
 ## Version
 
-    divstats --version        # prints e.g. 2.1.0 on stdout, exits 0
+    divstats --version        # prints e.g. 2.2.0 on stdout, exits 0
 
 ## Build
 
@@ -120,6 +120,57 @@ One chromosome per run, sorted by position, biallelic sites.
 Multi-chromosome and unsorted input are refused with a diagnostic rather than
 analysed incorrectly.
 
+## Populations
+
+    --popmap pops.tsv                    # sample name, population label
+    --populations P1,P2,P3               # which populations, in this order
+
+`--popmap` assigns the samples of a VCF to populations, and every requested
+statistic is computed for each population **as if divstats had been run on a VCF
+holding only that population's samples**. The table gains a leading
+`population` column, with one row per window and population, by window and then
+in the order of `--populations`. Windows are shared by all populations, and
+`nSNPs` counts every record of the window for every population, including
+records where that population is monomorphic or entirely missing.
+
+The map has one sample per line, name then label, separated by spaces or tabs,
+no header. CRLF and LF line endings are both accepted, blank lines are skipped,
+and `#` and `"` are ordinary characters. A line with other than two fields, a
+sample listed twice, and a map with no sample are errors, reported with the file
+name and line number. A label may contain anything except whitespace and the
+characters `,`, `=` and `:` — they separate the values of `--populations` and
+`--target-n`, and `:` is kept for naming pairs of populations later. Every line
+of the map is checked, including samples that are not in the VCF.
+
+Samples of the VCF that are not in the map are ignored; the run log gives their
+number. Samples of the map that are not in the VCF give one warning. The
+genotypes of samples that are not computed are not examined. Without
+`--populations` every population of the map is computed, in order of first
+appearance; a population that is computed and has no sample in the VCF is an
+error.
+
+`--popmap` needs `--vcf` (a TPED file has no sample names) and cannot be
+combined with `--sweepfinder`. `--hemi`, `--partition`, `--ehh`, `--pik`,
+`--window-n-sub`, `--no-sfs-sub` and `--threads` work as without a map, per
+population; the output is the same for any number of threads. `--map` serves all
+populations.
+
+Two optional files describe the data without a statistic:
+
+- `--nsites` writes `<out>.sites.out` (`chr start end nsites`): the number of
+  records in each window, whatever their genotypes; 0 in an empty window.
+- `--missing` writes `<out>.populations.out` (`population n_individuals
+  missing_fraction`): the samples of each population found in the VCF, and the
+  fraction of its gene copies that are missing over all records of the input.
+  Without `--popmap` there is one row, `all`. The fraction has 10 significant
+  digits, or `--precision` digits when that is more.
+
+Example, with each population given its own sample size:
+
+    divstats --vcf region.vcf --popmap pops.tsv --populations P1,P2,P3 \
+             --bp --winsize 50000 --winstep 50000 --length 20000000 \
+             --pi --s --d --h --target-n P1=8,P2=8,P3=2 --nsites --missing --out region
+
 ## Performance
 
 Parsing dominates a typical run, and it is mostly the cost of turning VCF
@@ -152,6 +203,52 @@ for BGZF it is a few percent, because the text parse is serial.
     --sites --winsize 100 --winstep 100     # 100 SNPs, tiling
     --bp --winsize 10000 --winstep 1000     # 10 kb, sliding
 
+### Where `--bp` windows start: `--win-anchor`
+
+Window *k* starts at *k*·`--winstep` + *A*, where *A* is `--win-anchor`, and
+covers `--winsize` positions from there:
+
+| `--winsize 50000 --winstep 50000` | window 0 | window 1 | site 49999 | site 50000 | site 50001 |
+|---|---|---|---|---|---|
+| `--win-anchor 0` (default) | 0–49999 | 50000–99999 | window 0 | window 1 | window 1 |
+| `--win-anchor 1` | 1–50000 | 50001–100000 | window 0 | **window 0** | window 1 |
+
+Anchor 0 is what every earlier version did. Anchor 1 is the convention of ADZE
+and DSTAR: a site at a multiple of the window size is in the window that ends
+there. The two put a site in different windows only when it lies on a window
+boundary, at a multiple of `--winstep` or at a multiple of `--winstep` plus
+`--winsize` (for equal size and step: a multiple of the window size). `start`
+and `end` show the window's first and last position either way. Anchor 1 is
+exactly anchor 0 on the input with every position reduced by 1; it needs
+`--bp`. With the same call and `--win-anchor 1`, the example above writes the
+same 400 rows, windows 1–50000, …, 19950001–20000000.
+
+### The last window and `--length`
+
+The window holding the last record is written, so a table can have one row more
+than 2.1.0 wrote (at most one; every earlier row is unchanged):
+
+- under `--bp` the last window has its full width, even when the data stop
+  before its end, and the first window that reaches the last site is the one
+  added: with overlapping windows (`--winstep` < `--winsize`) later windows that
+  also contain the last site are not written, and with `--winstep` > `--winsize`
+  nothing is added when the last site falls between two windows;
+- under `--sites` the added window holds the records that remain, so `nSNPs` and
+  `nbps` can be smaller than the others; drop it with `nSNPs < winsize` if only
+  full windows are wanted. Partitions and EHH sub-windows keep their places in
+  the full window and use the records that exist;
+- one record gives one row.
+
+Without `--length`, windows before the first site are not written.
+**`--length N`** (with `--bp`) writes every window of the region from position 0
+(1 with anchor 1) to `N`, so empty windows before the first and after the last
+site are written too: with 50 kb windows `--length 20000000` gives 400 rows. If
+`N` is not a multiple of the step the last window runs past the region with its
+full width. A site at exactly `N` is accepted with anchor 0 (it adds a window)
+and lies in the last window with anchor 1; a site past `N` is an error.
+
+Results made with and without the last window must not be mixed.
+
 ### Genetic distance
 
 `--ehh` places its sub-windows by physical position, and does **not** need a
@@ -170,7 +267,10 @@ the same units as `--winsize` — SNP counts under `--sites`, base pairs under
 `--bp` — and must sum to `--winsize` in both modes. Sub-windows tile the
 window with no gap or overlap, in order, and the statistic columns are
 suffixed `_A`, `_B`, … in that order. The span each suffix covers is written
-to `<out>.divstats.log`.
+to `<out>.divstats.log`. Under `--bp`, partition *j* of a window holds exactly
+the records at its own positions, whatever the anchoring. (Before 2.2.0 the
+partition columns of a window holding the first record of the input outside its
+first partition could be `nan` or wrong.)
 
 ## Statistics
 
@@ -252,6 +352,15 @@ than `N` haplotypes — they cannot be projected upward. Whenever any site is
 excluded, including under the default, the number that actually contributed
 appears in an `nSNPsUsed` column.
 
+With `--popmap` each population has its own sample size: `--target-n N` applies
+to every population (and is an error if a population has fewer than `N`
+haplotypes), and `--target-n P1=8,P2=8,P3=2` gives each its own, `N` at least 2;
+a population not listed gets the default rule, applied to its own called
+copies. `nSNPsUsed` appears for every row when any population has a site
+excluded, and equals `nSNPs` for a population with none. If the default rule
+gives fewer than 2 for any population, the run stops and names it — list it
+explicitly (`--target-n P4=2`).
+
 The sample size must be at least 2, since no spectrum statistic is defined
 for fewer haplotypes. If more than 0.1% of sites are observed in fewer than 2
 haplotypes, the default resolves to 0 or 1 and divstats stops with an error
@@ -306,11 +415,15 @@ undefined in most windows once missingness is high.
 
 Tab-separated, to `<out>.divstats.out`:
 
-    chr  start  end  nbps  nSNPs  <statistic columns…>
+    [population]  chr  start  end  nbps  nSNPs  nhaps  [nSNPsUsed]  <statistic columns…>
 
-`start`/`end` are the window's first and last SNP positions, `nbps` its span,
-`nSNPs` the sites it contains. Undefined statistics are written as `nan`
-(see `--na-string`).
+Under `--bp`, `start`/`end` are the window's bounds (not the positions of its
+first and last SNP) and `nbps` is the window width; under `--sites` they are the
+positions of the window's first and last SNP. `nSNPs` is the number of records
+in the window. `population` is present only with `--popmap`. Undefined
+statistics are written as `nan` (see `--na-string`). `--nsites` and `--missing`
+add `<out>.sites.out` and `<out>.populations.out` (see
+[Populations](#populations)); both have a header line and LF endings.
 
 ## Run log
 
@@ -325,6 +438,12 @@ covers:
       _A  SNPs 1 to 25 of each window  (width 25)
       _B  SNPs 26 to 75 of each window  (width 50)
       _C  SNPs 76 to 100 of each window  (width 25)
+
+With `--popmap` the log also holds a table of the populations (individuals,
+haplotypes, target `n`, the largest `n` every site reaches, and the sites
+excluded), the number of samples in the VCF but not in the map and in the map
+but not in the VCF, and each extra file written. `--win-anchor 1` and `--length`
+are recorded.
 
 This is a separate file rather than `#` comment lines in the table so that
 `pd.read_csv(path, sep='\t')` keeps working with no extra arguments.
@@ -343,9 +462,9 @@ double carries at most 17.
     divstats --version     # version to stdout; exits 0
     divstats               # usage; exits 1
 
-Options are grouped under *Input*, *Windows*, *Statistics*, *Sample size and
-missing data*, *Output* and *Other*, in that order, with worked examples after
-the list.
+Options are grouped under *Input*, *Populations*, *Windows*, *Statistics*,
+*Sample size and missing data*, *Output* and *Other*, in that order, with worked
+examples after the list.
 
 ## Progress
 
@@ -359,7 +478,10 @@ without losing anything.
 Statistics changed in 2.0.0 for any input with missing genotypes — see
 `CHANGELOG.md`. Do not pool output across that boundary. In 2.1.0, π, `S`
 and *H* changed again wherever the projection excludes sites, and *D* where
-the target equals the full sample size. `divstats --version`
+the target equals the full sample size. In 2.2.0 tables gain the window of the
+last site, and the partition columns of windows that hold the first record
+outside the first partition changed; do not pool output across that boundary.
+`divstats --version`
 prints the version on stdout, and every run also records it in
 `<out>.divstats.log`, so keep one or the other with your results.
 
