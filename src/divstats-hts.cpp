@@ -46,7 +46,8 @@ struct HtsReader {
 }
 
 void readVariantDataHTS(string filename, bool HEMI, int nThreads,
-                        HaplotypeData **hapDataOut, MapData **mapDataOut)
+                        HaplotypeData **hapDataOut, MapData **mapDataOut,
+                        SampleSelection *sel)
 {
    HtsReader R;
 
@@ -81,7 +82,60 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
       throw 0;
    }
 
-   int nhaps = HEMI ? nsmpl : 2 * nsmpl;
+   //Which samples are computed, and in which population. popOfSample[i] is -1
+   //for a sample that is not read.
+   const int copies = HEMI ? 1 : 2;
+   vector<int> popOfSample(nsmpl, 0);
+   sel->nVcfSamples = nsmpl;
+   sel->nVcfNotInMap = 0;
+   sel->nSamples.assign(sel->popLabels.empty() ? 1 : sel->popLabels.size(), 0);
+   if (sel->useMap) {
+      map<string,int> popIndex;
+      for (unsigned int p = 0; p < sel->popLabels.size(); p++) popIndex[sel->popLabels[p]] = (int)p;
+      map<string,bool> inVcf;
+      for (int i = 0; i < nsmpl; i++) {
+         string name = R.hdr->samples[i];
+         inVcf[name] = true;
+         map<string,string>::const_iterator it = sel->labelOfSample.find(name);
+         if (it == sel->labelOfSample.end()) {
+            popOfSample[i] = -1;
+            sel->nVcfNotInMap++;
+            continue;
+         }
+         map<string,int>::const_iterator pit = popIndex.find(it->second);
+         popOfSample[i] = (pit == popIndex.end()) ? -1 : pit->second;
+      }
+      //map samples that are not in the VCF: one warning, in map order
+      vector<string> absent;
+      for (unsigned int k = 0; k < sel->mapSampleOrder.size(); k++)
+         if (!inVcf.count(sel->mapSampleOrder[k])) absent.push_back(sel->mapSampleOrder[k]);
+      if (!absent.empty()) {
+         cerr << "WARNING: " << absent.size() << (absent.size() == 1 ? " sample in " : " samples in ")
+              << sel->mapPath << (absent.size() == 1 ? " is not in the VCF: " : " are not in the VCF: ");
+         for (unsigned int k = 0; k < absent.size() && k < 10; k++) cerr << (k ? ", " : "") << absent[k];
+         if (absent.size() > 10) cerr << ", ...";
+         cerr << "\n";
+      }
+   }
+   int nSelected = 0;
+   for (int i = 0; i < nsmpl; i++) {
+      if (popOfSample[i] >= 0) { sel->nSamples[popOfSample[i]]++; nSelected++; }
+   }
+   {
+      bool bad = false;
+      for (unsigned int p = 0; p < sel->nSamples.size(); p++) {
+         if (sel->nSamples[p] == 0) {
+            cerr << "ERROR: population " << (sel->useMap ? sel->popLabels[p] : string("all"))
+                 << " has no sample in the VCF.\n";
+            bad = true;
+         }
+      }
+      if (bad) throw 0;
+   }
+   int nhaps = copies * nSelected;
+   sel->rowPop.clear();
+   for (int i = 0; i < nsmpl; i++)
+      if (popOfSample[i] >= 0) for (int c = 0; c < copies; c++) sel->rowPop.push_back(popOfSample[i]);
 
    //Genotypes accumulate as the file is read, because the locus count is not
    //known until the end. The old reader learned it by reading the whole file
@@ -163,7 +217,18 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
               << " (FORMAT has no GT).\n";
          throw 0;
       }
-      int maxPloidy = ngt / nsmpl;
+      //The ploidy is that of the samples being read: the array stride is the
+      //largest ploidy of any sample in the file, and a sample that is not
+      //computed must not decide it.
+      int stride = ngt / nsmpl;
+      int maxPloidy = 0;
+      for (int i = 0; i < nsmpl; i++) {
+         if (popOfSample[i] < 0) continue;
+         int32_t *g = R.gt + i * stride;
+         for (int j = stride - 1; j >= maxPloidy; j--) {
+            if (g[j] != bcf_int32_vector_end) { maxPloidy = j + 1; break; }
+         }
+      }
       int wanted = HEMI ? 1 : 2;
       if (maxPloidy < wanted) {
          cerr << "ERROR: " << chrName << ":" << p << " has ploidy " << maxPloidy
@@ -181,8 +246,12 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
       int wi = 0;
 
       for (int i = 0; i < nsmpl; i++) {
-         int32_t *g = R.gt + i * maxPloidy;
+         if (popOfSample[i] < 0) continue;
+         int32_t *g = R.gt + i * stride;
          for (int j = 0; j < wanted; j++) {
+            //a sample with fewer alleles than wanted is padded with
+            //vector_end, read as missing, as before
+            if (j >= stride) { w[wi++] = MISSING_ALLELE; continue; }
             char allele;
             if (g[j] == bcf_int32_vector_end || bcf_gt_is_missing(g[j])) {
                allele = MISSING_ALLELE;
@@ -211,7 +280,13 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
       throw 0;
    }
 
-   cerr << "Loading " << nhaps << " haplotypes and " << nloci << " loci...\n";
+   if (sel->useMap) {
+      cerr << "Loading " << nhaps << " haplotypes in " << sel->popLabels.size()
+           << " populations and " << nloci << " loci...\n";
+   }
+   else {
+      cerr << "Loading " << nhaps << " haplotypes and " << nloci << " loci...\n";
+   }
 
    HaplotypeData *hapData = initHaplotypeData(nhaps, (unsigned int)nloci);
 

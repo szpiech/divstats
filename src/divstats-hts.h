@@ -18,6 +18,9 @@
 #ifndef __DIVSTATS_HTS_H__
 #define __DIVSTATS_HTS_H__
 
+#include <vector>
+#include <map>
+#include <string>
 #include "divstats-data.h"
 
 //Reads VCF, bgzipped VCF and BCF in a SINGLE pass, filling the haplotype
@@ -35,7 +38,29 @@
 //nThreads is handed to htslib's decoder thread pool. It helps only where
 //there is a BGZF stream to inflate in parallel (bgzipped VCF, BCF); on a
 //plain-gzip or uncompressed VCF there is nothing to divide up.
+//
+//SampleSelection says which samples are read. Without a population map every
+//sample is read and is population 0. With one (useMap), only the samples of the
+//chosen populations are read, in VCF order; the genotypes of the others are not
+//examined, so they cannot raise an error. The reader fills rowPop (the
+//population of each haplotype row) and nSamples, and stops with the spec's
+//errors when a chosen population has no sample in the VCF.
+struct SampleSelection {
+   bool useMap;
+   string mapPath;
+   vector<string> popLabels;              //chosen populations, in output order
+   map<string,string> labelOfSample;      //every sample of the map
+   vector<string> mapSampleOrder;         //the map's samples, in file order
+   //filled by the reader
+   vector<int> rowPop;                    //population index of each haplotype row
+   vector<int> nSamples;                  //samples found in the VCF, per population
+   int nVcfSamples;
+   int nVcfNotInMap;
+   SampleSelection() : useMap(false), nVcfSamples(0), nVcfNotInMap(0) {}
+};
+
 void readVariantDataHTS(string filename, bool HEMI, int nThreads,
-                        HaplotypeData **hapDataOut, MapData **mapDataOut);
+                        HaplotypeData **hapDataOut, MapData **mapDataOut,
+                        SampleSelection *sel);
 
 #endif
