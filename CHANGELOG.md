@@ -23,7 +23,8 @@ command line works and writes the same rows, plus at most one added last row.
   windows before the first and after the last site.
 - **`--win-anchor 1`** starts `--bp` windows at 1 instead of 0, as ADZE and
   DSTAR do, so a site at a multiple of the window size is in the window that
-  ends there. `start` and `end` are the input's coordinates either way.
+  ends there. `start` and `end` are the input's coordinates either way. A
+  record at position 0 is an error with anchor 1 (anchor 0 accepts it).
 
 ### Changed
 

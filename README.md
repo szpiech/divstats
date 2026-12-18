@@ -220,8 +220,10 @@ boundary, at a multiple of `--winstep` or at a multiple of `--winstep` plus
 `--winsize` (for equal size and step: a multiple of the window size). `start`
 and `end` show the window's first and last position either way. Anchor 1 is
 exactly anchor 0 on the input with every position reduced by 1; it needs
-`--bp`. With the same call and `--win-anchor 1`, the example above writes the
-same 400 rows, windows 1–50000, …, 19950001–20000000.
+`--bp`. A record at position 0 (which anchor 0 accepts) is an error with anchor
+1, since it lies before the first window. With the same call and
+`--win-anchor 1`, the example above writes the same 400 rows, windows 1–50000,
+…, 19950001–20000000.
 
 ### The last window and `--length`
 
