@@ -37,7 +37,17 @@ command line works and writes the same rows, plus at most one added last row.
   `nSNPs` can be below `--winsize`; drop it with `nSNPs < winsize` if you need
   full windows only. With `--winstep` > `--winsize` no row is added when the
   last site falls between two windows. An input of one record now gives one row.
-- `--sweepfinder` no longer leaves an empty `<out>.divstats.out`.
+- **A refused run leaves existing output files untouched.** Output files are
+  now created only after every check has passed, and whether each can be
+  written is tested before any data are read (without truncating it). 2.1.0
+  opened `<out>.divstats.out` early, so a run that stopped on an error before
+  the computation (a bad option, an unreadable or inconsistent input, an
+  unwritable `--out`) truncated or emptied a file of that name from an earlier
+  run, or left a new empty one. Scripts should check the exit status (1 on an
+  error) and not the presence of a file. `--sweepfinder` likewise no longer
+  leaves an empty `<out>.divstats.out`.
+- A record at position 0 is refused under `--win-anchor 1` (listed above);
+  the error text of an output file that cannot be opened is as in 2.1.0.
 
 ### Fixed
 

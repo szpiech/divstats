@@ -225,6 +225,11 @@ exactly anchor 0 on the input with every position reduced by 1; it needs
 `--win-anchor 1`, the example above writes the same 400 rows, windows 1–50000,
 …, 19950001–20000000.
 
+For example, to use the ADZE/DSTAR convention on a 20 Mb region:
+
+    divstats --vcf region.vcf --bp --winsize 50000 --winstep 50000 \
+             --length 20000000 --win-anchor 1 --pi --s --d --out region
+
 ### The last window and `--length`
 
 The window holding the last record is written, so a table can have one row more
