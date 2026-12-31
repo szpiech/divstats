@@ -533,6 +533,8 @@ TOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi --s -
 # one run, three populations, a --target-n list, and both new files. The last
 # window (1950000-1999999) is written; 2.1.0 drops it.
 define_case map-target-n-list table -- "${FXP[@]}" $FXB $TNL --nsites --missing
+# the same run with a fourth population (P4)
+define_case map-four-pops     table -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing
 # the same run from a map with CRLF endings, blank lines, mixed whitespace and no
 # final newline: shares map-target-n-list's golden
 define_case map-crlf          table -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_crlf.tsv" --populations P1,P2,P3 $FXB $TNL --nsites --missing
