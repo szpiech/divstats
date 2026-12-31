@@ -198,6 +198,38 @@ build_fixtures() {
           for (i=10;i<=NF;i++) if (keep[i]) line=line OFS $i
           print line}' "$POPMAP" "$SCRATCH/fixture.vcf" > "$SCRATCH/fixture_$pop.vcf"
   done
+
+  # Population maps for the 2.2.0 cases, all derived from tests/data/pops.tsv.
+  # CRLF line endings, a blank line, a whitespace-only line and no final newline.
+  awk '{if (NR>1) printf "\r\n"; if (NR==4) printf "\r\n  \t \r\n"; printf "  %s \t %s", $1, $2}' \
+      "$POPMAP" > "$SCRATCH/pops_crlf.tsv"
+  printf 'P1_1\tP1\nP1_2\n'                          > "$SCRATCH/pops_fields.tsv"
+  printf 'P1_1\tP1\nP1_2\tP:x\n'                     > "$SCRATCH/pops_colon.tsv"
+  printf 'P1_1\tP1\n\nP1_2\tP,1\n'                   > "$SCRATCH/pops_comma.tsv"
+  printf 'P1_1\tP1\nP1_2\tP=1\n'                     > "$SCRATCH/pops_equals.tsv"
+  printf 'P1_1\tP1\nP1_2\tP1\nP1_1\tP2\n'            > "$SCRATCH/pops_dup.tsv"
+  printf '\n  \n'                                    > "$SCRATCH/pops_empty.tsv"
+  printf 'nobody\tPZ\nP1_1\tP1\nP1_2\tP1\n'          > "$SCRATCH/pops_nosample.tsv"
+  # the samples of core.bcf in two populations, alternating (for bcf-popmap)
+  awk '/^#CHROM/ {for (i=10;i<=NF;i++) printf "%s\tB%d\n", $i, (i%2)+1; exit}' \
+      "$SCRATCH/core.vcf" > "$SCRATCH/core_pops.tsv"
+  # existing write-only output files (mode 0200) for reject-keep-writeonly and
+  # toy-map-writeonly; run_one makes them readable again after the run
+  printf 'kept\n' > "$SCRATCH/reject-keep-writeonly.divstats.out"
+  printf 'stale\n' > "$SCRATCH/toy-map-writeonly.divstats.out"
+  chmod 200 "$SCRATCH/reject-keep-writeonly.divstats.out" "$SCRATCH/toy-map-writeonly.divstats.out"
+  # a label error on a line whose sample is not in the VCF is still an error
+  printf 'P1_1\tP1\nghost\tPX:\n'                    > "$SCRATCH/pops_ghost_colon.tsv"
+
+  # The toy with its first record moved to position 0.
+  awk 'BEGIN{OFS="\t"} /^#/{print; next} {if (++n==1) $2=0; print}' "$HERE/data/toy.vcf" > "$SCRATCH/toy_pos0.vcf"
+
+  # Where an output file should go, a directory instead: the file cannot be
+  # created. Each name is that of the reject case that uses it.
+  mkdir -p "$SCRATCH/reject-out-main.divstats.out" \
+           "$SCRATCH/reject-out-sites.sites.out" \
+           "$SCRATCH/reject-out-populations.populations.out" \
+           "$SCRATCH/reject-out-sites-nomap.sites.out"
 }
 
 # --------------------------------------------------------------- comparators
@@ -296,7 +328,9 @@ define_case() {           # define_case <name> <kind> [tolcol] [maxfrac] -- args
   shift                   # the --
   CASE_NAMES+=("$name"); CASE_KIND+=("$kind")
   CASE_TOLCOL+=("$tolcol"); CASE_MAXFRAC+=("$maxfrac")
-  CASE_ARGS+=("$*")
+  #each argument is shell-quoted, so run_one gets back exactly the words given
+  #(a path with a space stays one word)
+  if [ $# -gt 0 ]; then CASE_ARGS+=("$(printf '%q ' "$@")"); else CASE_ARGS+=(""); fi
 }
 
 # ============================== CASE LIST ==================================
@@ -473,22 +507,157 @@ define_case reject-unsorted   reject "not sorted by position"   0 -- --vcf "$SCR
 define_case threads-4         table -- --vcf "$C" --sites --winsize 100 --winstep 100 --pi --s --d --h --threads 4
 # ===========================================================================
 
-# Per-population lock for P1a (one run computing every population must equal
-# these 2.1.0 runs on each population's subset VCF). fixture-all is the whole
-# file. Known and intended: 2.1.0 does not write the window holding the last
-# site, so each golden has 39 rows, not 40; P1a will change that.
+# Per-population lock (one run computing every population must equal a run on
+# each population's subset VCF). fixture-all is the whole file. 2.1.0 did not
+# write the window holding the last site; these goldens are 2.1.0's results
+# with that window added (40 rows).
 define_case fixture-all table -- --vcf "$FIXTURE" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 20
 define_case fixture-p1  table -- --vcf "$SCRATCH/fixture_P1.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
 define_case fixture-p2  table -- --vcf "$SCRATCH/fixture_P2.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --d --h --target-n 8
 define_case fixture-p3  table -- --vcf "$SCRATCH/fixture_P3.vcf" --bp --winsize 50000 --winstep 50000 --pi --s --target-n 2
 
+# ----------------------------------------------------------------------------
+# 2.2.0: population map, per-population statistics, last window, --length,
+# --win-anchor, --nsites, --missing. Every input is tests/data (the simulated
+# fixture: VCF and map, and the five-record toy example).
+TOY="$HERE/data/toy.vcf"
+TOYPOPS="$HERE/data/toy_pops.tsv"
+FXB="--bp --winsize 50000 --winstep 50000 --pi --s --d --h"
+# argument groups holding paths are arrays, used as "${NAME[@]}", so a checkout
+# path with a space stays one word
+FXPV=(--vcf "$FIXTURE" --popmap "$POPMAP")
+FXP=("${FXPV[@]}" --populations P1,P2,P3)
+TNL="--target-n P1=8,P2=8,P3=2"
+TOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi --s --d --h --target-n 2)
+
+# one run, three populations, a --target-n list, and both new files. The last
+# window (1950000-1999999) is written; 2.1.0 drops it.
+define_case map-target-n-list table -- "${FXP[@]}" $FXB $TNL --nsites --missing
+# the same run from a map with CRLF endings, blank lines, mixed whitespace and no
+# final newline: shares map-target-n-list's golden
+define_case map-crlf          table -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_crlf.tsv" --populations P1,P2,P3 $FXB $TNL --nsites --missing
+# thread invariance with a map: byte-for-byte the same table, shares the golden
+define_case map-threads-4     table -- "${FXP[@]}" $FXB $TNL --nsites --missing --threads 4
+# sites excluded in ONE population only (P3 lacks position 9): nSNPsUsed appears
+# for every population
+define_case toy-map           table -- "${TOYB[@]}" --nsites --missing
+define_case toy-map-length    table -- "${TOYB[@]}" --nsites --length 40
+# map mode on BCF input (the ploidy comes from the samples read only): the
+# samples of core.bcf split into two populations, alternating
+define_case bcf-popmap        table -- --vcf "$HERE/data/core.bcf" --popmap "$SCRATCH/core_pops.tsv" --sites --winsize 100 --winstep 100 --pi --s --d --h --target-n 4 --nsites --missing
+# overlapping windows: the added row is the first window that reaches the last site
+define_case map-overlap       table -- "${FXP[@]}" --bp --winsize 100000 --winstep 25000 --pi --s --d --h $TNL --nsites
+# T > W with the last site in a gap: no row is added
+define_case map-gap           table -- "${FXP[@]}" --bp --winsize 30000 --winstep 70000 --pi --s $TNL
+# empty windows at both ends: 100 before the first site, one after the last
+define_case length-both-ends  table -- --vcf "$SCRATCH/faroffset.vcf.gz" --bp --winsize 1000000 --winstep 1000000 --length 102000000 --pi --s --nsites
+define_case fixture-length    table -- "${FXP[@]}" $FXB $TNL --length 2100000 --nsites
+# the last window under --sites holds the remaining records only
+define_case sites-partial     table -- --vcf "$C" --sites --winsize 150 --winstep 150 --pi --s --d --h --partition 50 50 50 --ehh 20 --ehh-part --pmap --nsites
+define_case sites-overlap     table -- --vcf "$C" --sites --winsize 100 --winstep 40 --pi --s --nsites
+# --missing and --nsites without a map: one population, "all"
+define_case nomap-nsites      table -- --vcf "$C" --bp --winsize 200000 --winstep 200000 --pi --nsites --missing
+# --win-anchor 1: sites 6 and 9 of the toy lie on 3-bp window boundaries
+define_case toy-anchor1-w3    table -- --vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 3 --winstep 3 --win-anchor 1 --pi --s --d --h --target-n 2 --nsites
+define_case toy-anchor0-w3    table -- --vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 3 --winstep 3 --pi --s --d --h --target-n 2 --nsites
+define_case toy-anchor1-len20 table -- --vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --win-anchor 1 --length 20 --pi --s --d --h --target-n 2 --nsites
+define_case fixture-anchor1   table -- "${FXP[@]}" $FXB $TNL --win-anchor 1 --length 2000000 --nsites
+# --partition fix: the first record lies outside the first partition. 2.1.0 gave
+# P1 pi_B = nan on the toy and P3 pi_B = 31.6226 (not 31.5) on the fixture.
+define_case toy-partition     table -- "${TOYB[@]}" --partition 2 8
+define_case fixture-partition table -- "${FXP[@]}" $FXB $TNL --partition 50 49950
+define_case toy-anchor1-partition table -- "${TOYB[@]}" --win-anchor 1 --partition 2 8
+
+# run log of a map run
+define_case log-map          log "^  P3	1	2	2	0	1" 0 -- "${TOYB[@]}"
+define_case log-anchor       log "^window anchor: 1"        0 -- "${TOYB[@]}" --win-anchor 1
+define_case log-length       log "^region length: 20"       0 -- "${TOYB[@]}" --length 20
+
+# every error added in 2.2.0; none may leave an output file
+RJ=(--vcf "$TOY" --bp --winsize 10 --winstep 10 --pi --target-n 2)
+RM=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi)
+define_case reject-popmap-tped     reject "--popmap needs --vcf; a TPED file has no sample names" 0 -- --tped "$SCRATCH/core.tped" --popmap "$TOYPOPS" --sites --winsize 10 --winstep 10 --pi
+define_case reject-popmap-sweep    reject "--sweepfinder cannot be combined with --popmap" 0 -- --vcf "$TOY" --popmap "$TOYPOPS" --sites --winsize 2 --winstep 2 --sweepfinder
+define_case reject-sweep-length    reject "--sweepfinder writes no windows and cannot be combined with --length, --nsites, --missing or --win-anchor 1" 0 -- --vcf "$TOY" --bp --winsize 10 --winstep 10 --sweepfinder --length 40
+define_case reject-sweep-nsites    reject "--sweepfinder writes no windows" 0 -- --vcf "$TOY" --sites --winsize 2 --winstep 2 --sweepfinder --nsites
+define_case reject-sweep-anchor    reject "--sweepfinder writes no windows" 0 -- --vcf "$TOY" --bp --winsize 10 --winstep 10 --sweepfinder --win-anchor 1
+define_case reject-populations-nomap reject "--populations needs --popmap" 0 -- "${RJ[@]}" --populations P1
+define_case reject-tn-list-nomap   reject "--target-n with population names needs --popmap" 0 -- --vcf "$TOY" --bp --winsize 10 --winstep 10 --pi --target-n P1=2
+define_case reject-populations-empty reject "--populations has an empty population name" 0 -- "${RM[@]}" --populations P1,,P2
+define_case reject-populations-dup reject "--populations lists P1 more than once" 0 -- "${RM[@]}" --populations P1,P1
+define_case reject-tn-noeq         reject "--target-n entry \"P2\" is not of the form POP=N" 0 -- "${RM[@]}" --target-n P1=2,P2
+define_case reject-tn-two-eq       reject "--target-n entry \"a=b=8\" is not of the form POP=N" 0 -- "${RM[@]}" --target-n a=b=8
+define_case reject-tn-badint       reject "x is not a valid integer" 0 -- "${RM[@]}" --target-n P1=x
+define_case reject-tn-lt2          reject "--target-n for population P1 must be at least 2" 0 -- "${RM[@]}" --target-n P1=1
+define_case reject-tn-dup          reject "--target-n lists P1 more than once" 0 -- "${RM[@]}" --target-n P1=2,P1=3
+define_case reject-tn-abc          reject "abc is not a valid integer" 0 -- "${RM[@]}" --target-n abc
+define_case reject-length-neg      reject "--length must be greater than 0" 0 -- "${RJ[@]}" --length -5
+define_case reject-length-sites    reject "--length needs --bp; with --sites, windows are counted in sites" 0 -- --vcf "$TOY" --sites --winsize 2 --winstep 2 --pi --length 40
+define_case reject-anchor-x        reject "x is not a valid integer" 0 -- "${RJ[@]}" --win-anchor x
+define_case reject-anchor-2        reject "--win-anchor must be 0 or 1 \\(got 2\\)" 0 -- "${RJ[@]}" --win-anchor 2
+define_case reject-anchor-sites    reject "--win-anchor 1 needs --bp; with --sites, windows are counted in sites" 0 -- --vcf "$TOY" --sites --winsize 2 --winstep 2 --pi --win-anchor 1
+define_case reject-dup-popmap      reject "Duplicate --popmap found" 0 -- "${RM[@]}" --popmap "$TOYPOPS"
+define_case reject-map-missing     reject "Failed to open .*no-such-map.tsv for reading" 0 -- --vcf "$TOY" --popmap "$SCRATCH/no-such-map.tsv" --bp --winsize 10 --winstep 10 --pi
+define_case reject-map-fields      reject "pops_fields.tsv line 2 has 1 fields; expected 2 \\(sample name, population\\)" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_fields.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-label-colon     reject "pops_colon.tsv line 2: population label P:x contains ':'; labels may not contain" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_colon.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-label-comma     reject "pops_comma.tsv line 3: population label P,1 contains ','" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_comma.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-label-equals    reject "pops_equals.tsv line 2: population label P=1 contains '='" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_equals.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-label-ghost     reject "pops_ghost_colon.tsv line 2: population label PX: contains ':'" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_ghost_colon.tsv" --populations P1 --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-sample-dup      reject "sample P1_1 is listed more than once in .*pops_dup.tsv \\(lines 1 and 3\\)" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_dup.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-map-empty       reject "pops_empty.tsv lists no samples" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_empty.tsv" --bp --winsize 50000 --winstep 50000 --pi
+define_case reject-pop-not-in-map  reject "population X is not in .*pops.tsv" 0 -- "${FXPV[@]}" --populations P1,P2,P3,X $FXB $TNL
+define_case reject-pop-no-sample   reject "population PZ has no sample in the VCF" 0 -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_nosample.tsv" --bp --winsize 50000 --winstep 50000 --pi --target-n 2
+define_case reject-tn-not-in-map   reject "--target-n names population X, which is not in .*pops.tsv" 0 -- "${FXP[@]}" $FXB --target-n P1=8,X=2
+define_case reject-tn-not-chosen   reject "--target-n names population P4, which is not among the chosen populations" 0 -- "${FXP[@]}" $FXB --target-n P1=8,P4=2
+define_case reject-tn-exceeds      reject "--target-n 8 exceeds the 4 haplotypes of population P3" 0 -- "${FXP[@]}" $FXB --target-n 8
+define_case reject-default-n-pop   reject "The default sample size for population P4 resolves to n = 0" 0 -- "${FXPV[@]}" $FXB
+define_case reject-default-n-hint  reject "Choose n with --target-n P4=N" 0 -- "${FXPV[@]}" $FXB
+define_case reject-length-short    reject "--length 1000000 is shorter than the position of the last site \\(1:1999966\\)" 0 -- "${FXP[@]}" $FXB $TNL --length 1000000
+define_case reject-anchor1-N-plus1 reject "--length 1999965 is shorter than the position of the last site \\(1:1999966\\)" 0 -- "${FXP[@]}" $FXB $TNL --win-anchor 1 --length 1999965
+# an option given twice, for the options added in 2.2.0 as well
+define_case reject-dup-target-n    reject "Duplicate --target-n found" 0 -- "${RM[@]}" --target-n P1=2 --target-n P1=2
+define_case reject-dup-anchor      reject "Duplicate --win-anchor found" 0 -- "${RJ[@]}" --win-anchor 1 --win-anchor 1
+# a record at position 0 cannot be placed with --win-anchor 1 (--win-anchor 0 accepts it)
+define_case reject-anchor1-pos0    reject "the record at toy:0 cannot be placed with --win-anchor 1" 0 -- --vcf "$SCRATCH/toy_pos0.vcf" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --win-anchor 1 --pi --target-n 2
+define_case toy-pos0-anchor0       table -- --vcf "$SCRATCH/toy_pos0.vcf" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi --s --d --h --target-n 2 --nsites --missing
+# an output file that cannot be created is reported before any data are read,
+# and no output file of the run is left behind (the cases' own directories sit
+# where the named file would go)
+define_case reject-out-main        reject "Failed to open .*reject-out-main.divstats.out for writing" 0 -- "${RM[@]}" --target-n 2
+define_case reject-out-sites       reject "Failed to open .*reject-out-sites.sites.out for writing" 0 -- "${RM[@]}" --target-n 2 --nsites
+define_case reject-out-populations reject "Failed to open .*reject-out-populations.populations.out for writing" 0 -- "${RM[@]}" --target-n 2 --missing
+define_case reject-out-sites-nomap reject "Failed to open .*reject-out-sites-nomap.sites.out for writing" 0 -- "${RJ[@]}" --nsites
+# an existing output file that can be written but not read (mode 0200) is not
+# deleted by the writability probe: a run refused later (the last site is past
+# --length) leaves it as it was, and a successful run writes the new table to it
+define_case reject-keep-writeonly  reject "--length 5 is shorter than the position of the last site" 0 -- "${RM[@]}" --target-n 2 --length 5
+define_case toy-map-writeonly      table -- "${TOYB[@]}" --nsites --missing
+# --target-n list order is independent of --populations order (nhaps in the
+# table, target_n in the log)
+TNO=("${FXPV[@]}" $FXB)
+define_case map-tn-reordered  table -- "${TNO[@]}" --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case map-tn-partial    table -- "${TNO[@]}" --populations P1,P2 --target-n P2=10
+define_case map-tn-reversed   table -- "${TNO[@]}" --populations P3,P1,P2 --target-n P1=8,P2=8,P3=2
+define_case log-tn-reordered  log $'^  P2\t15\t30\t10\t' 0 -- "${TNO[@]}" --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case log-tn-reordered-p1 log $'^  P1\t7\t14\t8\t' 0 -- "${TNO[@]}" --populations P2,P1,P3 --target-n P1=8,P2=10,P3=2
+define_case log-tn-partial    log $'^  P1\t7\t14\t12\t' 0 -- "${TNO[@]}" --populations P1,P2 --target-n P2=10
+define_case log-tn-reversed   log $'^  P1\t7\t14\t8\t' 0 -- "${TNO[@]}" --populations P3,P1,P2 --target-n P1=8,P2=8,P3=2
+# the help shows no placeholder default for the two map options
+define_case usage-popmap-nodefault usage "!__popmapfile|__allpopulations" 0 -- --help
+# usage text for the new options
+define_case usage-popmap     usage "--popmap <string>"   0 -- --help
+define_case usage-populations-section usage "^Populations$" 0 -- --help
+define_case usage-win-anchor usage "--win-anchor <int>"  0 -- --help
+
 golden_for() {   # thread-invariance shares sites-basic's golden
-  case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; *) echo "$1" ;; esac
+  case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; map-crlf|map-threads-4) echo "map-target-n-list" ;; toy-map-writeonly) echo "toy-map" ;; *) echo "$1" ;; esac
 }
 
 run_one() {
   local idx="$1" name="${CASE_NAMES[$1]}" kind="${CASE_KIND[$1]}"
-  local args="${CASE_ARGS[$1]}" tolcol="${CASE_TOLCOL[$1]}" maxfrac="${CASE_MAXFRAC[$1]}"
+  local -a argv
+  eval "argv=(${CASE_ARGS[$1]})"
+  local tolcol="${CASE_TOLCOL[$1]}" maxfrac="${CASE_MAXFRAC[$1]}"
   local gold; gold="$(golden_for "$name")"
   local out="$SCRATCH/$name"
   local rc
@@ -496,20 +665,24 @@ run_one() {
   case "$kind" in
     stdout)
       # shellcheck disable=SC2086
-      $BIN $args --out "$out" > "$out.stdout" 2>"$out.err"; rc=$?
+      "$BIN" "${argv[@]}" --out "$out" > "$out.stdout" 2>"$out.err"; rc=$?
       ;;
     usage)
       # No --out: these cases are about what the tool says when asked for
       # help, given nothing, or asked its version -- adding an output flag
       # would defeat the bare-invocation case entirely.
       # shellcheck disable=SC2086
-      $BIN $args > "$out.stdout" 2>"$out.err"; rc=$?
+      "$BIN" ${argv[@]+"${argv[@]}"} > "$out.stdout" 2>"$out.err"; rc=$?
       ;;
     *)
       # shellcheck disable=SC2086
-      $BIN $args --out "$out" > /dev/null 2>"$out.err"; rc=$?
+      "$BIN" "${argv[@]}" --out "$out" > /dev/null 2>"$out.err"; rc=$?
       ;;
   esac
+
+  # a pre-existing output file made write-only by build_fixtures (the keep-*
+  # cases) must be readable again before it is inspected
+  chmod u+r "$out.divstats.out" 2>/dev/null || true
 
   # A log case asserts that the run-metadata sidecar records something a
   # reader needs. The partition legend is the reason it exists: _A/_B/_C are
@@ -527,7 +700,7 @@ run_one() {
       printf "  FAIL  %-18s no .divstats.log written\n" "$name"
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
-    if ! grep -qE "$tolcol" "$out.divstats.log"; then
+    if ! grep -qE -e "$tolcol" "$out.divstats.log"; then
       printf "  FAIL  %-18s .divstats.log does not match /%s/\n" "$name" "$tolcol"
       sed 's/^/    /' "$out.divstats.log" | head -4
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
@@ -546,7 +719,13 @@ run_one() {
       sed 's/^/    /' "$out.err" | head -3
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
-    if ! cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE "$tolcol"; then
+    # a pattern starting with "!" must NOT appear
+    if [ "${tolcol:0:1}" = "!" ]; then
+      if cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE -e "${tolcol:1}"; then
+        printf "  FAIL  %-18s exit %d as expected, but output matches /%s/\n" "$name" "$rc" "${tolcol:1}"
+        FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+      fi
+    elif ! cat "$out.stdout" "$out.err" 2>/dev/null | grep -qE -e "$tolcol"; then
       printf "  FAIL  %-18s exit %d as expected, but output does not match /%s/\n" "$name" "$rc" "$tolcol"
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
@@ -569,9 +748,27 @@ run_one() {
       sed 's/^/    /' "$out.err" | tail -2
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
-    if ! grep -qE "$tolcol" "$out.err"; then
+    if ! grep -qE -e "$tolcol" "$out.err"; then
       printf "  FAIL  %-18s refused, but stderr does not match /%s/\n" "$name" "$tolcol"
       sed 's/^/    /' "$out.err" | head -2
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    # a refused run leaves no output file behind
+    # (directories are skipped: some cases plant one where an output file would go)
+    left="$(find "$SCRATCH" -maxdepth 1 -type f -name "$name.*.out" | head -1)"
+    # a reject-keep-* case planted a write-only <out>.divstats.out holding "kept";
+    # a refused run must leave it in place and untouched (the writability probe
+    # once deleted such a file)
+    case "$name" in
+      reject-keep-*)
+        if [ "$(cat "$out.divstats.out" 2>/dev/null)" != "kept" ]; then
+          printf "  FAIL  %-18s the existing write-only output file was removed or changed\n" "$name"
+          FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+        fi
+        left="" ;;
+    esac
+    if [ -n "$left" ]; then
+      printf "  FAIL  %-18s refused, but wrote %s\n" "$name" "$left"
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
     printf "  ok    %-18s refused cleanly (exit %d)\n" "$name" $rc
@@ -596,11 +793,17 @@ run_one() {
     FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
   fi
 
+  # <out>.sites.out (--nsites) and <out>.populations.out (--missing) are
+  # compared against <golden>.sites.tsv.gz and <golden>.populations.tsv.gz.
+  local extras="sites populations"
+
   if [ "$REGEN" = 1 ]; then
     case "$name" in
       threads-4|bcf-basic) printf "  ----  %-18s shares sites-basic golden\n" "$name"; return ;;
       ehh-nomap)           printf "  ----  %-18s shares ehh-pmap golden\n" "$name"; return ;;
       missing-constn)      printf "  ----  %-18s shares missing-default golden\n" "$name"; return ;;
+      map-crlf|map-threads-4) printf "  ----  %-18s shares map-target-n-list golden\n" "$name"; return ;;
+      toy-map-writeonly)   printf "  ----  %-18s shares toy-map golden\n" "$name"; return ;;
     esac
     mkdir -p "$EXPECTED"
     case "$kind" in
@@ -608,6 +811,14 @@ run_one() {
       *)      gzip -9c "$produced" > "$golden_path" ;;
     esac
     printf "  REGEN %-18s %s\n" "$name" "$(basename "$golden_path")"
+    if [ "$kind" = "table" ]; then
+      for x in $extras; do
+        if [ -s "$out.$x.out" ]; then
+          gzip -9c "$out.$x.out" > "$EXPECTED/$gold.$x.tsv.gz"
+          printf "  REGEN %-18s %s\n" "$name" "$gold.$x.tsv.gz"
+        fi
+      done
+    fi
     return
   fi
 
@@ -616,6 +827,21 @@ run_one() {
     stdout) msg="$(compare_hash  "$golden_path" "$produced")" ; rc=$? ;;
     *)      msg="$(compare_table "$golden_path" "$produced" "$DEFAULT_RTOL" "$tolcol" "$maxfrac")" ; rc=$? ;;
   esac
+  if [ "$kind" = "table" ]; then
+    local xm
+    for x in $extras; do
+      if [ -e "$out.$x.out" ] || [ -e "$EXPECTED/$gold.$x.tsv.gz" ]; then
+        if [ ! -e "$out.$x.out" ]; then
+          msg="$msg
+    no $x output was written"; rc=1
+        else
+          xm="$(compare_table "$EXPECTED/$gold.$x.tsv.gz" "$out.$x.out" "$DEFAULT_RTOL")" || { msg="$msg
+    $x output:
+$xm"; rc=1; }
+        fi
+      fi
+    done
+  fi
   if [ $rc -eq 0 ]; then
     printf "  ok    %-18s\n" "$name"; PASS=$((PASS+1))
   else

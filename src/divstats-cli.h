@@ -10,7 +10,13 @@
 //2.1.0: pi, S and H change value only where the projection excludes sites
 //(rescaling, and the full-sample-size exclusion fix), and D only through that
 //fix. See CHANGELOG.md.
-const string VERSION = "2.1.0";
+//
+//2.2.0: no value that 2.1.0 writes changes, except the partition columns of
+//the windows where 2.1.0 read outside its data. Tables gain a row (the window
+//holding the last site) and options are added (--popmap, --populations,
+//--target-n lists, --nsites, --missing, --length, --win-anchor), so this is a
+//minor release. See CHANGELOG.md.
+const string VERSION = "2.2.0";
 
 const string PREAMBLE = "\n\
 divstats v" + VERSION + " -- window-based diversity statistics\n\
@@ -42,12 +48,23 @@ EXAMPLES\n\
     divstats --vcf chr2.bcf --sites --winsize 200 --winstep 200 \\\n\
              --ehh 20 50 --threads 8 --out chr2\n\
 \n\
+  Three populations of one VCF, in 50 kb windows over a 20 Mb region, each\n\
+  with its own sample size, with the sites per window and the missing data\n\
+  per population written to <out>.sites.out and <out>.populations.out:\n\
+\n\
+    divstats --vcf region.vcf --popmap pops.tsv --populations P1,P2,P3 \\\n\
+             --bp --winsize 50000 --winstep 50000 --length 20000000 \\\n\
+             --pi --s --d --h --target-n P1=8,P2=8,P3=2 --nsites --missing --out region\n\
+\n\
 NOTES\n\
 -----\n\
 \n\
   With missing genotypes every window is projected to one sample size, fixed\n\
   for the whole run and reported in the nhaps column; see --target-n. Windows\n\
-  where a statistic is undefined are written as nan; see --na-string.";
+  where a statistic is undefined are written as nan; see --na-string.\n\
+\n\
+  The window holding the last site is written, so a table can have one row\n\
+  more than before 2.2.0; do not mix results made with and without it.";
 
 const string ARG_THREADS = "--threads";
 const int DEFAULT_THREADS = 1;
@@ -75,8 +92,20 @@ const string ARG_HEMI = "--hemi";
 const bool DEFAULT_HEMI = false;
 const string HELP_HEMI = "Input data is hemizygous (e.g. chrY).";
 
+const string ARG_POPMAP = "--popmap";
+const string DEFAULT_POPMAP = "__popmapfile";
+const string HELP_POPMAP = "Assign samples to populations. Two columns, sample name and\n\
+\tpopulation label, separated by spaces or tabs, no header. Labels may not\n\
+\tcontain ',', '=' or ':'. Every requested statistic is computed for each\n\
+\tpopulation separately. Requires --vcf.";
+
+const string ARG_POPULATIONS = "--populations";
+const string DEFAULT_POPULATIONS = "__allpopulations";
+const string HELP_POPULATIONS = "Comma-separated populations of --popmap to compute, in this\n\
+\torder, e.g. --populations P1,P2,P3. The default is every population of the map.";
+
 const string ARG_TARGET_N = "--target-n";
-const int DEFAULT_TARGET_N = 0;
+const string DEFAULT_TARGET_N = "0";
 const string HELP_TARGET_N = "Project every window's spectrum to exactly this many haplotypes.\n\
 \tSites observed in fewer than this are excluded (they cannot be\n\
 \tprojected upward), and the count that contributed is reported in the\n\
@@ -84,7 +113,8 @@ const string HELP_TARGET_N = "Project every window's spectrum to exactly this ma
 \tso they estimate the sum over every site in the window (D is not).\n\
 \tMust be at least 2. The default is the largest n reached by 99.9% of\n\
 \tsites; if more than 0.1% of sites have fewer than 2 haplotypes called,\n\
-\tdivstats stops and asks for --target-n.";
+\tdivstats stops and asks for --target-n. With --popmap, also a list of\n\
+\tPOP=N, e.g. --target-n P1=8,P2=8,P3=2; a population not listed gets the default.";
 
 const string ARG_WINDOW_N_SUB = "--window-n-sub";
 const bool DEFAULT_WINDOW_N_SUB = false;
@@ -137,6 +167,30 @@ const string HELP_WINSIZE = "The window size within which to calculate diversity
 const string ARG_WINSTEP = "--winstep";
 const int DEFAULT_WINSTEP = 0;
 const string HELP_WINSTEP = "The sliding window step size.";
+
+const string ARG_LENGTH = "--length";
+const int DEFAULT_LENGTH = 0;
+const string HELP_LENGTH = "Length of the region in bp. Writes every window of the region,\n\
+\tincluding windows with no site before the first and after the last site.\n\
+\tRequires --bp.";
+
+const string ARG_WIN_ANCHOR = "--win-anchor";
+const int DEFAULT_WIN_ANCHOR = 0;
+const string HELP_WIN_ANCHOR = "Where --bp windows start. 0: window k covers positions\n\
+\tk*winstep to k*winstep+winsize-1, as in every earlier version. 1: window k\n\
+\tcovers k*winstep+1 to k*winstep+winsize, as in ADZE and DSTAR, so a site at a\n\
+\tmultiple of --winsize is in the window that ends there. The start and end\n\
+\tcolumns show the window's first and last position either way. A record at\n\
+\tposition 0 is an error with 1. Requires --bp.";
+
+const string ARG_NSITES = "--nsites";
+const bool DEFAULT_NSITES = false;
+const string HELP_NSITES = "Write the number of input records in each window to <out>.sites.out.";
+
+const string ARG_MISSING = "--missing";
+const bool DEFAULT_MISSING = false;
+const string HELP_MISSING = "Write the number of individuals and the fraction of missing gene\n\
+\tcopies of each population, over the whole input, to <out>.populations.out.";
 
 const string ARG_PARTITION = "--partition";
 const int DEFAULT_PARTITION = 0;

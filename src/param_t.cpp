@@ -593,6 +593,21 @@ bool param_t::parseCommandLine(int argc, char *argv[])
     return 0;
 }
 
+bool param_t::wasGiven(string flag)
+{
+    return (isSet.count(flag) > 0);
+}
+
+//Drops the "Default: ..." line from a flag's help, for a flag whose default
+//is only "not given".
+void param_t::hideDefault(string flag)
+{
+    map<string, string>::iterator it = help.find(flag);
+    if (it == help.end()) return;
+    size_t pos = it->second.rfind("\n\tDefault: ");
+    if (pos != string::npos) it->second.erase(pos);
+}
+
 bool param_t::flagExists(string flag)
 {
     return (help.count(flag) > 0);

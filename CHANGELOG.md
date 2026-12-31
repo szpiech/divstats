@@ -1,5 +1,62 @@
 # Changelog
 
+## 2.2.0
+
+Populations, and the window of the last site. Without `--popmap`, every 2.1.0
+command line works and writes the same rows, plus at most one added last row.
+
+### New
+
+- **`--popmap FILE`** assigns samples to populations (two columns, sample and
+  label), and **`--populations A,B,C`** chooses which are computed and in what
+  order. Every statistic is computed for each chosen population exactly as if
+  divstats had been run on a VCF holding only that population's samples; the
+  table gains a leading `population` column, with one row per window and
+  population. Labels may not contain `,`, `=` or `:`.
+- **`--target-n POP=N,...`** gives each population its own sample size; a
+  population not listed gets the default rule, applied to its own called
+  copies. A plain integer still applies to every population.
+- **`--nsites`** writes the number of records in each window to
+  `<out>.sites.out`. **`--missing`** writes the individuals and the fraction of
+  missing gene copies of each population to `<out>.populations.out`.
+- **`--length N`** makes `--bp` windows cover a whole region, including empty
+  windows before the first and after the last site.
+- **`--win-anchor 1`** starts `--bp` windows at 1 instead of 0, as ADZE and
+  DSTAR do, so a site at a multiple of the window size is in the window that
+  ends there. `start` and `end` are the input's coordinates either way. A
+  record at position 0 is an error with anchor 1 (anchor 0 accepts it).
+
+### Changed
+
+- **The window holding the last site is now written.** 2.1.0 wrote only
+  windows ending before the last site, so the last window was usually dropped.
+  A run now has at most one added row and every earlier row is unchanged. With
+  overlapping windows (`--winstep` < `--winsize`) only the first window that
+  reaches the last site is added, not every later window that also contains it.
+  Under `--sites` the added window holds the records that remain, so its
+  `nSNPs` can be below `--winsize`; drop it with `nSNPs < winsize` if you need
+  full windows only. With `--winstep` > `--winsize` no row is added when the
+  last site falls between two windows. An input of one record now gives one row.
+- `--sweepfinder` no longer leaves an empty `<out>.divstats.out`.
+
+### Fixed
+
+- **`--partition` under `--bp` could report `nan` or a wrong value in the
+  partition columns** of a window that holds the first site of the input
+  outside its first partition, and the result could differ between runs. The
+  search for a partition's records restarted from index -1 after an empty
+  partition and read outside the data. Whole-window columns were never
+  affected.
+
+### Compatibility
+
+- This is 2.2.0 rather than 3.0.0 because no value that 2.1.0 writes changes,
+  except the partition columns of the windows where 2.1.0 read outside its
+  data; existing tables gain a row, and options are added. 2.1.0 itself
+  changed statistic values in a minor release.
+- Do not mix results made with and without the last window, or partition
+  columns from before and after the fix.
+
 ## 2.1.0
 
 **`pi`, `S` and `H` change value whenever the projection excludes sites**, that

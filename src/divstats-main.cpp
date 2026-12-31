@@ -29,7 +29,143 @@
 #include <iomanip>
 #include <algorithm>
 
+#include <set>
+#include <sstream>
+#include <cstdlib>
+#include <cstdio>
+#include <climits>
+#include <cerrno>
+#include <sys/stat.h>
+
 using namespace std;
+
+//Same test as param_t::goodInt, so a --target-n value reads as an integer or
+//not exactly as every other integer flag does.
+static bool isGoodInt(const string &str, int &value)
+{
+  if (str.empty()) return false;
+  if (str.size() == 1 && str[0] == '-') return false;
+  for (size_t i = 0; i < str.size(); i++) {
+    if (!isdigit((unsigned char)str[i]) && str[i] != '-') return false;
+    if (str[i] == '-' && i != 0) return false;
+  }
+  errno = 0;
+  char *end = NULL;
+  long v = strtol(str.c_str(), &end, 10);
+  if (errno == ERANGE || *end != '\0' || v > INT_MAX || v < INT_MIN) return false;
+  value = (int)v;
+  return true;
+}
+
+//True when the file can be created (or, if it exists, opened for writing).
+//Nothing is left behind: a file that did not exist is removed again, and one
+//that did is not truncated.
+static bool canWriteFile(const string &path)
+{
+  //existence is decided by stat(), not by opening for reading: a file that can
+  //be written but not read (mode 0200, an ACL) exists all the same
+  struct stat st;
+  bool existed = (stat(path.c_str(), &st) == 0);
+  ofstream f(path.c_str(), ios::out | ios::app | ios::binary);
+  if (f.fail()) return false;
+  f.close();
+  if (!existed) remove(path.c_str());
+  return true;
+}
+
+//split at every separator, keeping empty pieces ("" gives one empty piece)
+static vector<string> splitAt(const string &s, char sep)
+{
+  vector<string> out;
+  string cur;
+  for (size_t i = 0; i < s.size(); i++) {
+    if (s[i] == sep) { out.push_back(cur); cur.clear(); }
+    else cur += s[i];
+  }
+  out.push_back(cur);
+  return out;
+}
+
+//Reads the population map: one sample and its population label per line, any
+//run of spaces and tabs between them, LF or CRLF line endings, blank lines
+//skipped. Lines are checked in file order and the first failing one stops the
+//run.
+static void readPopMap(const string &path, SampleSelection *sel, vector<string> *popsInOrder)
+{
+  ifstream fin(path.c_str());
+  if (fin.fail()) {
+    cerr << "ERROR: Failed to open " << path << " for reading.\n";
+    throw 0;
+  }
+  string line;
+  int lineNo = 0;
+  map<string,int> firstLine;
+  set<string> seenPop;
+  while (getline(fin, line)) {
+    lineNo++;
+    if (!line.empty() && line[line.size() - 1] == '\r') line.erase(line.size() - 1);
+    vector<string> f;
+    size_t i = 0;
+    while (i < line.size()) {
+      while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
+      if (i >= line.size()) break;
+      size_t j = i;
+      while (j < line.size() && line[j] != ' ' && line[j] != '\t') j++;
+      f.push_back(line.substr(i, j - i));
+      i = j;
+    }
+    if (f.empty()) continue;
+    if (f.size() != 2) {
+      cerr << "ERROR: " << path << " line " << lineNo << " has " << f.size()
+           << " fields; expected 2 (sample name, population).\n";
+      throw 0;
+    }
+    size_t bad = f[1].find_first_of(",=:");
+    if (bad != string::npos) {
+      cerr << "ERROR: " << path << " line " << lineNo << ": population label " << f[1]
+           << " contains '" << f[1][bad] << "'; labels may not contain ',', '=' or ':'.\n";
+      throw 0;
+    }
+    if (firstLine.count(f[0])) {
+      cerr << "ERROR: sample " << f[0] << " is listed more than once in " << path
+           << " (lines " << firstLine[f[0]] << " and " << lineNo << ").\n";
+      throw 0;
+    }
+    firstLine[f[0]] = lineNo;
+    sel->labelOfSample[f[0]] = f[1];
+    sel->mapSampleOrder.push_back(f[0]);
+    if (!seenPop.count(f[1])) { seenPop.insert(f[1]); popsInOrder->push_back(f[1]); }
+  }
+  if (sel->mapSampleOrder.empty()) {
+    cerr << "ERROR: " << path << " lists no samples.\n";
+    throw 0;
+  }
+}
+
+//Everything main knows about one population (or about the whole input, when
+//there is no map). The statistics code is 2.1.0's, run on this population's
+//haplotypes as if they were the whole file.
+struct PopRun {
+  string label;
+  int nSamples;
+  HaplotypeData *hap;      //a view: the rows belong to the full matrix
+  FreqData *freq;
+  int targetN;             //0 = per-window minimum
+  bool targetExplicit;
+  int nExcludeNone;
+  int nKeep999;
+  bool canExclude;
+  long usable;
+  long excluded;
+  vector<int> perSite;
+  int *nhapsUsed;
+  int *nSitesUsed;
+  double *resultsBlock;
+  double **results;
+  PopRun() : nSamples(0), hap(NULL), freq(NULL), targetN(0), targetExplicit(false), nExcludeNone(0),
+             nKeep999(0), canExclude(false), usable(0), excluded(0), nhapsUsed(NULL), nSitesUsed(NULL),
+             resultsBlock(NULL), results(NULL) {}
+};
 
 int main(int argc, char *argv[])
 {
@@ -58,13 +194,22 @@ int main(int argc, char *argv[])
   params.addFlag(ARG_FILENAME_POP1_VCF, DEFAULT_FILENAME_POP1_VCF, "Input", HELP_FILENAME_POP1_VCF);
   params.addFlag(ARG_FILENAME_MAP, DEFAULT_FILENAME_MAP, "Input", HELP_FILENAME_MAP);
   params.addFlag(ARG_HEMI, DEFAULT_HEMI, "Input", HELP_HEMI);
-    
+  params.addFlag(ARG_POPMAP, DEFAULT_POPMAP, "Populations", HELP_POPMAP);
+  params.addFlag(ARG_POPULATIONS, DEFAULT_POPULATIONS, "Populations", HELP_POPULATIONS);
+  //Their defaults only stand for "not given"; the help says so in words.
+  params.hideDefault(ARG_POPMAP);
+  params.hideDefault(ARG_POPULATIONS);
+
   // Window control flags
   params.addFlag(ARG_BP, DEFAULT_BP, "Windows", HELP_BP);
   params.addFlag(ARG_SITES, DEFAULT_SITES, "Windows", HELP_SITES);
   params.addFlag(ARG_WINSIZE, DEFAULT_WINSIZE, "Windows", HELP_WINSIZE);
   params.addFlag(ARG_WINSTEP, DEFAULT_WINSTEP, "Windows", HELP_WINSTEP);
   params.addListFlag(ARG_PARTITION, DEFAULT_PARTITION, "Windows", HELP_PARTITION);
+  params.addFlag(ARG_LENGTH, DEFAULT_LENGTH, "Windows", HELP_LENGTH);
+  params.addFlag(ARG_WIN_ANCHOR, DEFAULT_WIN_ANCHOR, "Windows", HELP_WIN_ANCHOR);
+  params.addFlag(ARG_NSITES, DEFAULT_NSITES, "Output", HELP_NSITES);
+  params.addFlag(ARG_MISSING, DEFAULT_MISSING, "Output", HELP_MISSING);
 
   // Statistics flags
   params.addFlag(ARG_PI, DEFAULT_PI, "Statistics", HELP_PI);
@@ -93,6 +238,7 @@ int main(int argc, char *argv[])
   //forgotten without hiding it.
   vector<string> helpSections;
   helpSections.push_back("Input");
+  helpSections.push_back("Populations");
   helpSections.push_back("Windows");
   helpSections.push_back("Statistics");
   helpSections.push_back("Sample size and missing data");
@@ -136,8 +282,17 @@ int main(int argc, char *argv[])
   bool MAP = (mapFilename.compare(DEFAULT_FILENAME_MAP) == 0) ? false : true;
   string outfileBase = params.getStringFlag(ARG_OUTFILE);
   bool HEMI = params.getBoolFlag(ARG_HEMI);
+  string popmapFilename = params.getStringFlag(ARG_POPMAP);
+  bool POPMAP = params.wasGiven(ARG_POPMAP);
+  string populationsArg = params.getStringFlag(ARG_POPULATIONS);
+  bool POPULATIONS_GIVEN = params.wasGiven(ARG_POPULATIONS);
+  string targetNArg = params.getStringFlag(ARG_TARGET_N);
 
   // Window control
+  int REGION_LENGTH = params.getIntFlag(ARG_LENGTH);
+  int WIN_ANCHOR = params.getIntFlag(ARG_WIN_ANCHOR);
+  bool NSITES = params.getBoolFlag(ARG_NSITES);
+  bool MISSING_OUT = params.getBoolFlag(ARG_MISSING);
   bool USE_BP = params.getBoolFlag(ARG_BP);
   bool USE_SITES = params.getBoolFlag(ARG_SITES);
   int WINSIZE = params.getIntFlag(ARG_WINSIZE);
@@ -323,33 +478,186 @@ int main(int argc, char *argv[])
     CALC_PIK = true;
   }
 
-  
+  //---- options added in 2.2.0 ---------------------------------------------
+  if (POPMAP && TPED) {
+    cerr << "ERROR: --popmap needs --vcf; a TPED file has no sample names.\n";
+    ERROR = true;
+  }
+  if (POPMAP && SWEEPFINDER) {
+    cerr << "ERROR: --sweepfinder cannot be combined with --popmap.\n";
+    ERROR = true;
+  }
+  if (SWEEPFINDER && (REGION_LENGTH != 0 || NSITES || MISSING_OUT || WIN_ANCHOR == 1)) {
+    cerr << "ERROR: --sweepfinder writes no windows and cannot be combined with --length, --nsites, --missing or --win-anchor 1.\n";
+    ERROR = true;
+  }
+  if (POPULATIONS_GIVEN && !POPMAP) {
+    cerr << "ERROR: --populations needs --popmap.\n";
+    ERROR = true;
+  }
+
+  //--populations: split at every comma
+  vector<string> CHOSEN_ARG;
+  if (POPULATIONS_GIVEN) {
+    CHOSEN_ARG = splitAt(populationsArg, ',');
+    bool empty = false;
+    set<string> seen, reported;
+    for (size_t i = 0; i < CHOSEN_ARG.size(); i++) {
+      if (CHOSEN_ARG[i].empty()) { empty = true; continue; }
+      if (seen.count(CHOSEN_ARG[i]) && !reported.count(CHOSEN_ARG[i])) {
+        cerr << "ERROR: --populations lists " << CHOSEN_ARG[i] << " more than once.\n";
+        reported.insert(CHOSEN_ARG[i]);
+        ERROR = true;
+      }
+      seen.insert(CHOSEN_ARG[i]);
+    }
+    if (empty) {
+      cerr << "ERROR: --populations has an empty population name.\n";
+      ERROR = true;
+    }
+  }
+
+  //--target-n: an integer, or a list POP=N,...
+  int TARGET_N_ALL = 0;                   //the integer form
+  vector<string> TN_POPS;                 //the list form, in order given
+  map<string,int> TN_LIST;
+  bool TN_IS_LIST = (targetNArg.find('=') != string::npos);
+  if (TN_IS_LIST) {
+    if (!POPMAP) {
+      cerr << "ERROR: --target-n with population names needs --popmap.\n";
+      ERROR = true;
+    }
+    vector<string> entries = splitAt(targetNArg, ',');
+    for (size_t i = 0; i < entries.size(); i++) {
+      const string &e = entries[i];
+      size_t eq = e.find('=');
+      if (eq == string::npos || e.find('=', eq + 1) != string::npos || eq == 0) {
+        cerr << "ERROR: --target-n entry \"" << e << "\" is not of the form POP=N.\n";
+        ERROR = true;
+        continue;
+      }
+      string label = e.substr(0, eq), value = e.substr(eq + 1);
+      int n = 0;
+      if (!isGoodInt(value, n)) {
+        cerr << "ERROR: " << value << " is not a valid integer.\n";
+        ERROR = true;
+        continue;
+      }
+      if (n < 2) {
+        cerr << "ERROR: --target-n for population " << label << " must be at least 2.\n";
+        ERROR = true;
+        continue;
+      }
+      if (TN_LIST.count(label)) {
+        cerr << "ERROR: --target-n lists " << label << " more than once.\n";
+        ERROR = true;
+        continue;
+      }
+      TN_LIST[label] = n;
+      TN_POPS.push_back(label);
+    }
+  }
+  else if (!isGoodInt(targetNArg, TARGET_N_ALL)) {
+    cerr << "ERROR: " << targetNArg << " is not a valid integer.\n";
+    ERROR = true;
+  }
+
+  if (REGION_LENGTH < 0) {
+    cerr << "ERROR: --length must be greater than 0.\n";
+    ERROR = true;
+  }
+  if (REGION_LENGTH > 0 && USE_SITES) {
+    cerr << "ERROR: --length needs --bp; with --sites, windows are counted in sites.\n";
+    ERROR = true;
+  }
+  if (WIN_ANCHOR != 0 && WIN_ANCHOR != 1) {
+    cerr << "ERROR: --win-anchor must be 0 or 1 (got " << WIN_ANCHOR << ").\n";
+    ERROR = true;
+  }
+  else if (WIN_ANCHOR == 1 && USE_SITES) {
+    cerr << "ERROR: --win-anchor 1 needs --bp; with --sites, windows are counted in sites.\n";
+    ERROR = true;
+  }
+
+  string outfile = outfileBase + ".divstats.out";
+  string sitesFile = outfileBase + ".sites.out";
+  string popsFile = outfileBase + ".populations.out";
+  string sfFilename = outfileBase + ".sweepfinder.out";
+
+  //Every output file of the run must be creatable, which is checked now so
+  //that an unwritable --out fails at once and not after the computation. The
+  //files themselves are created only once the data have been read and
+  //checked, so a refused run leaves no file behind.
+  if (!ERROR) {
+    vector<string> toWrite;
+    if (SWEEPFINDER) toWrite.push_back(sfFilename);
+    else {
+      toWrite.push_back(outfile);
+      if (NSITES) toWrite.push_back(sitesFile);
+      if (MISSING_OUT) toWrite.push_back(popsFile);
+    }
+    for (size_t i = 0; i < toWrite.size(); i++) {
+      if (!canWriteFile(toWrite[i])) {
+        cerr << "ERROR: Failed to open " << toWrite[i] << " for writing.\n";
+        ERROR = true;
+      }
+    }
+  }
+
   if (ERROR) {
     return 1;
   }
 
-  string outfile = outfileBase + ".divstats.out";
-  //ios::binary, on a text file, deliberately. On Windows a stream opened in
-  //text mode translates every '\n' into CRLF, so the same input would give
-  //byte-different output there than on Linux or macOS -- and every golden in
-  //tests/expected, which is LF, would fail. For a tool whose output IS the
-  //result, one set of bytes per input matters more than the local newline
-  //convention. No effect on POSIX, where the two modes are the same thing.
-  //
-  //Input streams are left in text mode: that converts CRLF to LF for free on
-  //Windows, and the parsers tolerate a stray '\r' anyway, since >> treats it
-  //as whitespace and the getline results only feed field counting.
-  ofstream fout;
-  fout.open(outfile.c_str(), ios::out | ios::binary);
-  if (fout.fail()) {
-    cerr << "ERROR: Failed to open " << outfile << " for writing.\n";
+  //---- population map -------------------------------------------------------
+  SampleSelection sel;
+  vector<string> mapPops;                 //every population of the map, in order of first appearance
+  vector<string> chosen;                  //the populations computed, in output order
+  try {
+    if (POPMAP) {
+      sel.useMap = true;
+      sel.mapPath = popmapFilename;
+      readPopMap(popmapFilename, &sel, &mapPops);
+      set<string> inMap(mapPops.begin(), mapPops.end());
+      if (POPULATIONS_GIVEN) {
+        bool bad = false;
+        for (size_t i = 0; i < CHOSEN_ARG.size(); i++) {
+          if (!inMap.count(CHOSEN_ARG[i])) {
+            cerr << "ERROR: population " << CHOSEN_ARG[i] << " is not in " << popmapFilename << ".\n";
+            bad = true;
+          }
+        }
+        if (bad) return 1;
+        chosen = CHOSEN_ARG;
+      }
+      else {
+        chosen = mapPops;
+      }
+      set<string> inChosen(chosen.begin(), chosen.end());
+      bool bad = false;
+      for (size_t i = 0; i < TN_POPS.size(); i++) {
+        if (!inMap.count(TN_POPS[i])) {
+          cerr << "ERROR: --target-n names population " << TN_POPS[i] << ", which is not in " << popmapFilename << ".\n";
+          bad = true;
+        }
+        else if (!inChosen.count(TN_POPS[i])) {
+          cerr << "ERROR: --target-n names population " << TN_POPS[i] << ", which is not among the chosen populations.\n";
+          bad = true;
+        }
+      }
+      if (bad) return 1;
+      sel.popLabels = chosen;
+    }
+    else {
+      chosen.push_back("all");
+      sel.popLabels = chosen;
+    }
+  }
+  catch (...) {
     return 1;
   }
 
-
   HaplotypeData *hapData;
   MapData *mapData;
-  FreqData *freqData;
   //The readers signal failure with `throw 0`, and only parseCommandLine was
   //wrapped -- so a malformed input aborted with SIGABRT and "terminating due
   //to uncaught exception" after its own diagnostic. Catch here and exit 1.
@@ -359,9 +667,11 @@ int main(int argc, char *argv[])
   try {
     if (TPED){
       hapData = readHaplotypeDataTPED(tpedFilename);
+      sel.rowPop.assign(hapData->nhaps, 0);
+      sel.nSamples.assign(1, HEMI ? hapData->nhaps : hapData->nhaps / 2);
     }
     else if (VCF){
-      readVariantDataHTS(vcfFilename, HEMI, numThreads, &hapData, &vcfMap);
+      readVariantDataHTS(vcfFilename, HEMI, numThreads, &hapData, &vcfMap, &sel);
     }
     if (NEED_GMAP){
       //an explicit --map overrides the positions carried in the variant file
@@ -376,14 +686,66 @@ int main(int argc, char *argv[])
   catch (...) {
     return 1;
   }
-  freqData = initFreqData(hapData);
+
+  //--length: records may not lie past the region. Compared in the input's own
+  //coordinates, before the anchoring shift below.
+  if (REGION_LENGTH > 0) {
+    long long lastPos = mapData->physicalPos[mapData->nloci - 1];
+    if (lastPos > REGION_LENGTH) {
+      cerr << "ERROR: --length " << REGION_LENGTH << " is shorter than the position of the last site ("
+           << mapData->chr << ":" << lastPos << ").\n";
+      return 1;
+    }
+  }
+
+  //--win-anchor 1 is defined as anchor 0 on every physical position reduced
+  //by 1, with 1 added back to the window start and end when they are written.
+  //Subtracting here, once, is all the rest of the program needs. A record at
+  //position 0 would become -1 and fall in no window, so it is refused.
+  if (WIN_ANCHOR == 1) {
+    for (int i = 0; i < mapData->nloci; i++) {
+      if (mapData->physicalPos[i] == 0) {
+        cerr << "ERROR: the record at " << mapData->chr << ":0 cannot be placed with --win-anchor 1; "
+             << "positions start at 1 with that anchor.\n";
+        return 1;
+      }
+    }
+    for (int i = 0; i < mapData->nloci; i++) mapData->physicalPos[i] -= 1;
+  }
+
+  //---- one run per population ---------------------------------------------
+  //Each population is a view on the rows of the full matrix: its own
+  //haplotypes, in VCF order, over every record. The statistics code below is
+  //exactly what a VCF holding only that population's samples would run.
+  const bool MAPMODE = sel.useMap;
+  const int nPops = (int)chosen.size();
+  vector<PopRun> pops(nPops);
+  for (int p = 0; p < nPops; p++) {
+    PopRun &pr = pops[p];
+    pr.label = chosen[p];
+    pr.nSamples = sel.nSamples[p];
+    int cnt = 0;
+    for (size_t r = 0; r < sel.rowPop.size(); r++) if (sel.rowPop[r] == p) cnt++;
+    pr.hap = new HaplotypeData;
+    pr.hap->nhaps = cnt;
+    pr.hap->nloci = hapData->nloci;
+    pr.hap->data = new char*[cnt];
+    int k = 0;
+    for (size_t r = 0; r < sel.rowPop.size(); r++) if (sel.rowPop[r] == p) pr.hap->data[k++] = hapData->data[r];
+  }
+  try {
+    for (int p = 0; p < nPops; p++) pops[p].freq = initFreqData(pops[p].hap);
+  }
+  catch (...) {
+    return 1;
+  }
 
   //---- resolve the sample size the whole run will project to -------------
   //Before 2.0.0 each window was projected to its own minimum observed sample
   //size, so n varied from window to window with local missingness and pi, S,
   //D and H were not comparable between windows -- with n absent from the
   //output, nothing downstream could even detect it. One value is now chosen
-  //for the entire run.
+  //for the entire run (for each population, from 2.2.0).
   //
   //The default is the largest n reachable by 99.9% of sites (see below), not
   //the largest n every site can reach, which the single worst-covered site in
@@ -396,114 +758,165 @@ int main(int argc, char *argv[])
   //per-window minimum, and a default of 0 used to drop silently into that
   //mode, where nearly every window has a site with nothing called. The run
   //then reported pi, D and H as undefined and S as 0 in almost every window.
-  int TARGET_N = params.getIntFlag(ARG_TARGET_N);
   bool WINDOW_N = params.getBoolFlag(ARG_WINDOW_N_SUB);
-  bool TARGET_N_EXPLICIT = (TARGET_N > 0);
-  int globalMaxN = freqData->nhaps - freqData->maxMissing;
+  bool ANY_EXPLICIT = (TARGET_N_ALL > 0) || !TN_LIST.empty();
 
-  if (WINDOW_N && TARGET_N_EXPLICIT) {
+  if (WINDOW_N && ANY_EXPLICIT) {
     cerr << "ERROR: --window-n-sub and --target-n choose the sample size differently.\n";
     return 1;
-  }
-  if (WINDOW_N) {
-    TARGET_N = 0;   //per-window minimum
-  }
-  //Per-site sample sizes, sorted: needed both to pick the default and to
-  //report what other choices would cost.
-  vector<int> perSite;
-  int nExcludeNone = freqData->nhaps;   //largest n reachable by EVERY site
-  int nKeep999 = freqData->nhaps;       //largest n reachable by 99.9% of them
-  if (freqData->nloci > 0) {
-    perSite.resize(freqData->nloci);
-    for (int i = 0; i < freqData->nloci; i++)
-      perSite[i] = freqData->nhaps - freqData->nmissing[i];
-    sort(perSite.begin(), perSite.end());
-    nExcludeNone = perSite[0];
-    //Sorted ascending, at most idx sites fall below perSite[idx], so keeping
-    //from perSite[idx] up retains at least 99.9%. For fewer than 1000 sites
-    //idx is 0 and this is exactly nExcludeNone -- nothing is dropped from a
-    //small file on the strength of a fraction that cannot be resolved.
-    int idx = (int)(0.001 * freqData->nloci);
-    if (idx >= freqData->nloci) idx = freqData->nloci - 1;
-    nKeep999 = perSite[idx];
-  }
-
-  //NOT an unconditional if: --window-n-sub has already set TARGET_N to 0,
-  //meaning "each window's own minimum", and must not be overwritten here.
-  if (!TARGET_N_EXPLICIT && !WINDOW_N) {
-    //The default is the n reachable by 99.9% of sites, not by all of them.
-    //The all-sites value is set by the single worst-covered site in the file:
-    //on data with a coverage tail it can sit far below the typical site, so
-    //the whole run pays for a handful of sites. Dropping up to 0.1% of them
-    //buys back that sample. The all-sites value is printed below so it can be
-    //restored exactly with --target-n.
-    TARGET_N = nKeep999;
   }
 
   //Only pi, S, D and H use the projected spectrum; EHH, pik and the
   //SweepFinder export do not, so a sparse file is not refused for those.
   bool NEED_SFS = (CALC_PI || CALC_S || CALC_TAJ_D || CALC_FAY_WU_H);
-  if (NEED_SFS && SFS_SUB && !WINDOW_N && TARGET_N < 2) {
-    if (TARGET_N_EXPLICIT) {
-      cerr << "ERROR: --target-n must be at least 2; pi, S, D and H are undefined "
-           << "for fewer than 2 haplotypes.\n";
+
+  bool stop = false;
+  bool printedExplicit1 = false;
+  for (int p = 0; p < nPops; p++) {
+    PopRun &pr = pops[p];
+    FreqData *fd = pr.freq;
+    int TARGET_N = TARGET_N_ALL;
+    if (TN_LIST.count(pr.label)) TARGET_N = TN_LIST[pr.label];
+    pr.targetExplicit = (TARGET_N > 0);
+    if (WINDOW_N) {
+      TARGET_N = 0;   //per-window minimum
     }
-    else {
-      long below2 = 0;
-      for (int i = 0; i < freqData->nloci; i++) if (perSite[i] < 2) below2++;
-      char buf[64];
-      snprintf(buf, sizeof(buf), "%.2f%%", 100.0 * below2 / freqData->nloci);
-      cerr << "ERROR: The default sample size resolves to n = " << TARGET_N << ".\n"
-           << "  " << below2 << " of " << freqData->nloci << " sites (" << buf
-           << ") are observed in fewer than 2 haplotypes, more than\n"
-           << "  the default may exclude (0.1% of sites, none in a file under 1000 sites).\n"
-           << "  Choose n with --target-n. Sites observed in fewer than n haplotypes are\n"
-           << "  then excluded, and the window sums pi, S and H are rescaled for them.\n"
-           << "  Sites usable at each n:\n";
-      //n = 2, 4, 8, ... and the full sample size
-      vector<int> show;
-      for (int n = 2; n < freqData->nhaps; n *= 2) show.push_back(n);
-      show.push_back(freqData->nhaps);
-      for (unsigned int k = 0; k < show.size(); k++) {
-        //perSite is sorted ascending: everything from the first site reaching n is usable
-        long usable = perSite.end() - lower_bound(perSite.begin(), perSite.end(), show[k]);
-        snprintf(buf, sizeof(buf), "    n = %-5d %6.2f%%\n", show[k], 100.0 * usable / freqData->nloci);
+    //Per-site sample sizes, sorted: needed both to pick the default and to
+    //report what other choices would cost.
+    pr.nExcludeNone = fd->nhaps;   //largest n reachable by EVERY site
+    pr.nKeep999 = fd->nhaps;       //largest n reachable by 99.9% of them
+    if (fd->nloci > 0) {
+      pr.perSite.resize(fd->nloci);
+      for (int i = 0; i < fd->nloci; i++)
+        pr.perSite[i] = fd->nhaps - fd->nmissing[i];
+      sort(pr.perSite.begin(), pr.perSite.end());
+      pr.nExcludeNone = pr.perSite[0];
+      //Sorted ascending, at most idx sites fall below perSite[idx], so keeping
+      //from perSite[idx] up retains at least 99.9%. For fewer than 1000 sites
+      //idx is 0 and this is exactly nExcludeNone -- nothing is dropped from a
+      //small file on the strength of a fraction that cannot be resolved.
+      int idx = (int)(0.001 * fd->nloci);
+      if (idx >= fd->nloci) idx = fd->nloci - 1;
+      pr.nKeep999 = pr.perSite[idx];
+    }
+
+    //NOT an unconditional if: --window-n-sub has already set TARGET_N to 0,
+    //meaning "each window's own minimum", and must not be overwritten here.
+    if (!pr.targetExplicit && !WINDOW_N) {
+      //The default is the n reachable by 99.9% of sites, not by all of them.
+      //The all-sites value is set by the single worst-covered site in the file:
+      //on data with a coverage tail it can sit far below the typical site, so
+      //the whole run pays for a handful of sites. Dropping up to 0.1% of them
+      //buys back that sample. The all-sites value is printed below so it can be
+      //restored exactly with --target-n.
+      TARGET_N = pr.nKeep999;
+    }
+    pr.targetN = TARGET_N;
+
+    if (NEED_SFS && SFS_SUB && !WINDOW_N && TARGET_N < 2) {
+      if (pr.targetExplicit) {
+        if (!printedExplicit1) {
+          cerr << "ERROR: --target-n must be at least 2; pi, S, D and H are undefined "
+               << "for fewer than 2 haplotypes.\n";
+          printedExplicit1 = true;
+        }
+      }
+      else {
+        long below2 = 0;
+        for (int i = 0; i < fd->nloci; i++) if (pr.perSite[i] < 2) below2++;
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.2f%%", 100.0 * below2 / fd->nloci);
+        if (MAPMODE) cerr << "ERROR: The default sample size for population " << pr.label
+                          << " resolves to n = " << TARGET_N << ".\n";
+        else cerr << "ERROR: The default sample size resolves to n = " << TARGET_N << ".\n";
+        cerr << "  " << below2 << " of " << fd->nloci << " sites (" << buf
+             << ") are observed in fewer than 2 haplotypes, more than\n"
+             << "  the default may exclude (0.1% of sites, none in a file under 1000 sites).\n";
+        if (MAPMODE) cerr << "  Choose n with --target-n " << pr.label << "=N. Sites observed in fewer than n haplotypes are\n";
+        else cerr << "  Choose n with --target-n. Sites observed in fewer than n haplotypes are\n";
+        cerr << "  then excluded, and the window sums pi, S and H are rescaled for them.\n"
+             << "  Sites usable at each n:\n";
+        //n = 2, 4, 8, ... and the full sample size
+        vector<int> show;
+        for (int n = 2; n < fd->nhaps; n *= 2) show.push_back(n);
+        show.push_back(fd->nhaps);
+        for (unsigned int k = 0; k < show.size(); k++) {
+          //perSite is sorted ascending: everything from the first site reaching n is usable
+          long usable = pr.perSite.end() - lower_bound(pr.perSite.begin(), pr.perSite.end(), show[k]);
+          snprintf(buf, sizeof(buf), "    n = %-5d %6.2f%%\n", show[k], 100.0 * usable / fd->nloci);
+          cerr << buf;
+        }
+      }
+      stop = true;
+      continue;
+    }
+
+    //true when some site cannot reach the target and will be dropped
+    pr.canExclude = (SFS_SUB && !WINDOW_N && TARGET_N > pr.nExcludeNone);
+
+    if (SFS_SUB && !WINDOW_N) {
+      if (TARGET_N > fd->nhaps) {
+        if (MAPMODE) cerr << "ERROR: --target-n " << TARGET_N << " exceeds the " << fd->nhaps
+                          << " haplotypes of population " << pr.label << ".\n";
+        else cerr << "ERROR: --target-n " << TARGET_N << " exceeds the " << fd->nhaps
+                  << " haplotypes in the data.\n";
+        stop = true;
+        continue;
+      }
+      for (int i = 0; i < fd->nloci; i++) {
+        if (fd->nhaps - fd->nmissing[i] >= TARGET_N) pr.usable++;
+      }
+      pr.excluded = fd->nloci - pr.usable;
+    }
+  }
+  if (stop) return 1;
+
+  //Progress report: 2.1.0's lines without a map, one line per population with one.
+  if (MAPMODE) {
+    for (int p = 0; p < nPops; p++) {
+      PopRun &pr = pops[p];
+      FreqData *fd = pr.freq;
+      cerr << "Population " << pr.label << ": " << pr.nSamples << " individuals, "
+           << fd->nhaps << " haplotypes; ";
+      if (SFS_SUB && !WINDOW_N) {
+        cerr << "projecting to n = " << pr.targetN << " (" << pr.usable << " of " << fd->nloci << " sites usable";
+        if (fd->nloci > 0) {
+          char buf[32];
+          snprintf(buf, sizeof(buf), ", %.2f%%", 100.0 * pr.usable / fd->nloci);
+          cerr << buf;
+        }
+        cerr << ").\n";
+        if (!pr.targetExplicit && pr.nExcludeNone < pr.targetN) {
+          cerr << "  n = " << pr.nExcludeNone << " would exclude no site; "
+               << "--target-n sets either explicitly.\n";
+        }
+      }
+      else if (WINDOW_N) cerr << "projecting each window to its own minimum.\n";
+      else cerr << "no projection.\n";
+    }
+  }
+  else {
+    PopRun &pr = pops[0];
+    FreqData *fd = pr.freq;
+    if (SFS_SUB && !WINDOW_N) {
+      cerr << "Projecting every window to n = " << pr.targetN << " haplotypes ("
+           << pr.usable << " of " << fd->nloci << " sites usable";
+      if (fd->nloci > 0) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), ", %.2f%%", 100.0 * pr.usable / fd->nloci);
         cerr << buf;
       }
-    }
-    return 1;
-  }
+      cerr << ").\n";
 
-  //true when some site cannot reach the target and will be dropped
-  bool CAN_EXCLUDE = (SFS_SUB && !WINDOW_N && TARGET_N > nExcludeNone);
-
-  if (SFS_SUB && !WINDOW_N) {
-    if (TARGET_N > freqData->nhaps) {
-      cerr << "ERROR: --target-n " << TARGET_N << " exceeds the " << freqData->nhaps
-           << " haplotypes in the data.\n";
-      return 1;
+      if (!pr.targetExplicit && pr.nExcludeNone < pr.targetN) {
+        cerr << "  n = " << pr.nExcludeNone << " would exclude no site; "
+             << "--target-n sets either explicitly.\n";
+      }
     }
-    long usable = 0;
-    for (int i = 0; i < freqData->nloci; i++) {
-      if (freqData->nhaps - freqData->nmissing[i] >= TARGET_N) usable++;
+    else if (WINDOW_N) {
+      cerr << "Projecting each window to its own minimum sample size; "
+           << "windows are NOT comparable.\n";
     }
-    cerr << "Projecting every window to n = " << TARGET_N << " haplotypes ("
-         << usable << " of " << freqData->nloci << " sites usable";
-    if (freqData->nloci > 0) {
-      char buf[32];
-      snprintf(buf, sizeof(buf), ", %.2f%%", 100.0 * usable / freqData->nloci);
-      cerr << buf;
-    }
-    cerr << ").\n";
-
-    if (!TARGET_N_EXPLICIT && nExcludeNone < TARGET_N) {
-      cerr << "  n = " << nExcludeNone << " would exclude no site; "
-           << "--target-n sets either explicitly.\n";
-    }
-  }
-  else if (WINDOW_N) {
-    cerr << "Projecting each window to its own minimum sample size; "
-         << "windows are NOT comparable.\n";
   }
 
   if (SWEEPFINDER) {
@@ -518,7 +931,7 @@ int main(int argc, char *argv[])
     //so it could only be captured by redirecting a stream the program also
     //uses for nothing else in this mode. It now goes to <out>.sweepfinder.out
     //alongside the other output.
-    string sfFilename = outfileBase + ".sweepfinder.out";
+    FreqData *freqData = pops[0].freq;
     ofstream sfout(sfFilename.c_str(), ios::out | ios::binary);   //LF on every platform, as above
     if (sfout.fail()) {
       cerr << "ERROR: Failed to open " << sfFilename << " for writing.\n";
@@ -544,7 +957,8 @@ int main(int argc, char *argv[])
     return 0;
   }
 
-  vector< pair_t* > *windows = findAllWindows(mapData, WINSIZE, WINSTEP, USE_BP);
+  vector< pair_t* > *windows = findAllWindows(mapData, WINSIZE, WINSTEP, USE_BP, REGION_LENGTH);
+  const int nWin = (int)windows->size();
 
   //Column names and the column count both come from the command line, via one
   //function that mirrors the order calc_stats fills results[][]. numStats used
@@ -565,71 +979,118 @@ int main(int argc, char *argv[])
          << PRECISION << "). A double carries at most 17 significant digits.\n";
     return 1;
   }
+  cerr << "Calculating " << numStats << " statistics in " << nWin << " windows.\n";
+
+  //One run of the per-window statistics for each population, one after the
+  //other (each run uses every thread).
+  for (int p = 0; p < nPops; p++) {
+    PopRun &pr = pops[p];
+    //per-window sample size actually used, and the number of sites that fed the
+    //spectrum -- the two things the output must carry if windows are to be
+    //interpreted at all
+    pr.nhapsUsed  = new int[nWin];
+    pr.nSitesUsed = new int[nWin];
+    //One contiguous block, with the row pointers indexing into it, rather than
+    //an allocation per window.
+    pr.resultsBlock = new double[(size_t)nWin * numStats + 1];
+    pr.results = new double*[nWin + 1];
+    for (int i = 0; i < nWin; i++) pr.results[i] = pr.resultsBlock + (size_t)i * numStats;
+
+    progress_t progress;
+    pthread_mutex_init(&progress.lock, NULL);
+    progress.done = 0;
+    progress.total = (long)nWin;
+    progress.lastTenth = 0;
+    progress.start = time(NULL);
+    progress.announced = false;
+
+    work_order_t **orders = new work_order_t*[numThreads];
+    pthread_t *peer = new pthread_t[numThreads];
+    for (int i = 0; i < numThreads; i++)
+    {
+      work_order_t *order = new work_order_t;
+      orders[i] = order;
+      order->id = i;
+      order->numStats = numStats;
+      order->TARGET_N = pr.targetN;
+      order->nhapsUsed = pr.nhapsUsed;
+      order->nSitesUsed = pr.nSitesUsed;
+      order->hapData = pr.hap;
+      order->mapData = mapData;
+      order->freqData = pr.freq;
+      order->progress = &progress;
+      order->params = &params;
+      order->results = pr.results;
+      order->windows = windows;
+      order->DO_PARTITION = DO_PARTITION;
+      order->USE_BP = USE_BP;
+      order->SFS_SUB = SFS_SUB;
+      pthread_create(&(peer[i]),
+                     NULL,
+                     (void *(*)(void *))calc_stats,
+                     (void *)order);
+    }
+
+    for (int i = 0; i < numThreads; i++)
+    {
+      pthread_join(peer[i], NULL);
+      delete orders[i];
+    }
+    delete [] orders;
+
+    if (progress.announced) cerr << "  done.\n";
+    pthread_mutex_destroy(&progress.lock);
+
+    delete [] peer;
+  }
+
+  //nSNPsUsed appears whenever the resolved target is above the n every site
+  //can reach, i.e. whenever any site is excluded -- for any chosen population.
+  //That includes the DEFAULT, which keeps 99.9% of sites -- keying this on
+  //--target-n being typed would let nSNPs silently overstate what fed the
+  //statistic on a default run.
+  bool CAN_EXCLUDE = false;
+  for (int p = 0; p < nPops; p++) if (pops[p].canExclude) CAN_EXCLUDE = true;
+
+  //All output files are opened now, after every check has passed.
+  //ios::binary, on a text file, deliberately. On Windows a stream opened in
+  //text mode translates every '\n' into CRLF, so the same input would give
+  //byte-different output there than on Linux or macOS -- and every golden in
+  //tests/expected, which is LF, would fail. For a tool whose output IS the
+  //result, one set of bytes per input matters more than the local newline
+  //convention. No effect on POSIX, where the two modes are the same thing.
+  //
+  //Input streams are left in text mode: that converts CRLF to LF for free on
+  //Windows, and the parsers tolerate a stray '\r' anyway, since >> treats it
+  //as whitespace and the getline results only feed field counting.
+  //If one cannot be opened after all (the check above passed, so this is a
+  //race), the ones already opened are removed again.
+  ofstream fout, fsites, fpops;
+  {
+    vector<string> opened;
+    string failed;
+    fout.open(outfile.c_str(), ios::out | ios::binary);
+    if (fout.fail()) failed = outfile;
+    else opened.push_back(outfile);
+    if (failed.empty() && NSITES) {
+      fsites.open(sitesFile.c_str(), ios::out | ios::binary);
+      if (fsites.fail()) failed = sitesFile;
+      else opened.push_back(sitesFile);
+    }
+    if (failed.empty() && MISSING_OUT) {
+      fpops.open(popsFile.c_str(), ios::out | ios::binary);
+      if (fpops.fail()) failed = popsFile;
+      else opened.push_back(popsFile);
+    }
+    if (!failed.empty()) {
+      cerr << "ERROR: Failed to open " << failed << " for writing.\n";
+      fout.close(); fsites.close(); fpops.close();
+      for (size_t i = 0; i < opened.size(); i++) remove(opened[i].c_str());
+      return 1;
+    }
+  }
+
   fout << setprecision(PRECISION);
-  cerr << "Calculating " << numStats << " statistics in " << windows->size() << " windows.\n";
-
-  //per-window sample size actually used, and the number of sites that fed the
-  //spectrum -- the two things U6 says the output must carry if windows are to
-  //be interpreted at all
-  int *nhapsUsed  = new int[windows->size()];
-  int *nSitesUsed = new int[windows->size()];
-  //One contiguous block, with the row pointers indexing into it. This was
-  //a separate `new double[numStats]` per window: for a 100,000-window scan
-  //that is 100,000 allocations whose lifetimes are all identical, scattered
-  //across the heap so the write loop below walks them out of order. It was
-  //also never freed -- there is no matching delete anywhere -- so the whole
-  //results table leaked. One block is one allocation and one delete.
-  double *resultsBlock = new double[(size_t)windows->size() * numStats];
-  double **results = new double*[windows->size()];
-  for (unsigned int i = 0; i < windows->size(); i++) results[i] = resultsBlock + (size_t)i * numStats;
-
-  progress_t progress;
-  pthread_mutex_init(&progress.lock, NULL);
-  progress.done = 0;
-  progress.total = (long)windows->size();
-  progress.lastTenth = 0;
-  progress.start = time(NULL);
-  progress.announced = false;
-
-  work_order_t *order;
-  pthread_t *peer = new pthread_t[numThreads];
-  int prev_index = 0;
-  for (int i = 0; i < numThreads; i++)
-  {
-    order = new work_order_t;
-    order->id = i;
-    order->numStats = numStats;
-    order->TARGET_N = TARGET_N;
-    order->nhapsUsed = nhapsUsed;
-    order->nSitesUsed = nSitesUsed;
-    order->hapData = hapData;
-    order->mapData = mapData;
-    order->freqData = freqData;
-    //order->flog = &flog;
-    order->progress = &progress;
-    order->params = &params;
-    order->results = results;
-    order->windows = windows;
-    order->DO_PARTITION = DO_PARTITION;
-    order->USE_BP = USE_BP;
-    order->SFS_SUB = SFS_SUB;
-    pthread_create(&(peer[i]),
-                   NULL,
-                   (void *(*)(void *))calc_stats,
-                   (void *)order);
-  }
-
-  for (int i = 0; i < numThreads; i++)
-  {
-    pthread_join(peer[i], NULL);
-  }
-
-  if (progress.announced) cerr << "  done.\n";
-  pthread_mutex_destroy(&progress.lock);
-
-  delete [] peer;
-  //nhapsUsed/nSitesUsed are freed after the write loop below
-
 
   //Data rows are tab-separated, but the statistic names used to be joined with
   //spaces and appended after a single tab -- so the header had 6 tab-delimited
@@ -638,37 +1099,58 @@ int main(int argc, char *argv[])
   //nhaps is the sample size the window's statistics refer to. Without it,
   //output from different runs -- or from before 2.0.0, where it varied by
   //window -- cannot be told apart or pooled safely.
-  //
-  //nSNPsUsed appears whenever the resolved target is above the n every site
-  //can reach, i.e. whenever any site is excluded. That includes the DEFAULT,
-  //which keeps 99.9% of sites -- keying this on --target-n being typed would
-  //let nSNPs silently overstate what fed the statistic on a default run.
+  if (MAPMODE) fout << "population\t";
   fout << "chr\tstart\tend\tnbps\tnSNPs\tnhaps";
   if (CAN_EXCLUDE) fout << "\tnSNPsUsed";
   for (unsigned int i = 0; i < colNames.size(); i++) fout << "\t" << colNames[i];
   fout << "\n";
-  for (int w = 0; w < windows->size(); w++) {
-    fout << mapData->chr << "\t" 
-      << windows->at(w)->winStart << "\t" 
-      << windows->at(w)->winEnd << "\t"
-      << windows->at(w)->winEnd - windows->at(w)->winStart + 1 << "\t"
-      << windows->at(w)->end - windows->at(w)->start + 1
-      << "\t" << nhapsUsed[w];
-    if (CAN_EXCLUDE) fout << "\t" << nSitesUsed[w];
-    for (int s = 0; s < numStats; s++) {
-      //An undefined statistic is NaN internally; what reaches the file is the
-      //--na-string token. The default, "nan", is what iostream would print
-      //anyway, so the branch matters only when the user asks for something
-      //else (NA for R, an empty field, or -999 to restore 1.x output).
-      if (std::isnan(results[w][s])) fout << "\t" << NA_STRING;
-      else fout << "\t" << results[w][s];
+  if (NSITES) fsites << "chr\tstart\tend\tnsites\n";
+  for (int w = 0; w < nWin; w++) {
+    //--win-anchor 1 shifted every position down by one; windows are reported
+    //in the input's coordinates.
+    long long wStart = windows->at(w)->winStart + WIN_ANCHOR;
+    long long wEnd = windows->at(w)->winEnd + WIN_ANCHOR;
+    long long nbps = windows->at(w)->winEnd - windows->at(w)->winStart + 1;
+    int nSnps = windows->at(w)->end - windows->at(w)->start + 1;
+    for (int p = 0; p < nPops; p++) {
+      PopRun &pr = pops[p];
+      if (MAPMODE) fout << pr.label << "\t";
+      fout << mapData->chr << "\t"
+        << wStart << "\t"
+        << wEnd << "\t"
+        << nbps << "\t"
+        << nSnps
+        << "\t" << pr.nhapsUsed[w];
+      if (CAN_EXCLUDE) fout << "\t" << pr.nSitesUsed[w];
+      for (int s = 0; s < numStats; s++) {
+        //An undefined statistic is NaN internally; what reaches the file is the
+        //--na-string token. The default, "nan", is what iostream would print
+        //anyway, so the branch matters only when the user asks for something
+        //else (NA for R, an empty field, or -999 to restore 1.x output).
+        if (std::isnan(pr.results[w][s])) fout << "\t" << NA_STRING;
+        else fout << "\t" << pr.results[w][s];
+      }
+      //"\n" not endl: endl flushes, and flushing once per window turns a
+      //buffered write into a syscall per row.
+      fout << "\n";
     }
-    //"\n" not endl: endl flushes, and flushing once per window turns a
-    //buffered write into a syscall per row.
-    fout << "\n";
+    if (NSITES) fsites << mapData->chr << "\t" << wStart << "\t" << wEnd << "\t" << nSnps << "\n";
   }
-
   fout.close();
+  if (NSITES) fsites.close();
+
+  if (MISSING_OUT) {
+    fpops << "population\tn_individuals\tmissing_fraction\n";
+    fpops << setprecision(PRECISION > 10 ? PRECISION : 10);
+    for (int p = 0; p < nPops; p++) {
+      PopRun &pr = pops[p];
+      long missingCopies = 0;
+      for (int i = 0; i < pr.freq->nloci; i++) missingCopies += pr.freq->nmissing[i];
+      double frac = (double)missingCopies / ((double)pr.freq->nloci * (double)pr.freq->nhaps);
+      fpops << pr.label << "\t" << pr.nSamples << "\t" << frac << "\n";
+    }
+    fpops.close();
+  }
 
   //Run metadata, so an output file can still be decoded months later. The
   //partition columns are the reason: they are suffixed _A, _B, _C with
@@ -688,6 +1170,9 @@ int main(int argc, char *argv[])
     char stamp[64];
     strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", localtime(&now));
 
+    long totalHaps = 0;
+    for (int p = 0; p < nPops; p++) totalHaps += pops[p].hap->nhaps;
+
     flog << "divstats " << VERSION << "\n";
     flog << "run: " << stamp << "\n";
     flog << "command:";
@@ -695,12 +1180,14 @@ int main(int argc, char *argv[])
     flog << "\n\n";
 
     flog << "input: " << (TPED ? tpedFilename : vcfFilename) << "\n";
-    flog << "haplotypes: " << hapData->nhaps << "\n";
+    flog << "haplotypes: " << totalHaps << "\n";
     flog << "loci: " << hapData->nloci << "\n";
-    flog << "windows: " << windows->size() << "\n";
+    flog << "windows: " << nWin << "\n";
     flog << "window mode: " << (USE_BP ? "--bp (base pairs)" : "--sites (SNP counts)") << "\n";
     flog << "winsize: " << WINSIZE << "\n";
     flog << "winstep: " << params.getIntFlag(ARG_WINSTEP) << "\n";
+    if (WIN_ANCHOR == 1) flog << "window anchor: 1\n";
+    if (REGION_LENGTH > 0) flog << "region length: " << REGION_LENGTH << "\n";
     flog << "threads: " << numThreads << "\n";
     flog << "na-string: " << NA_STRING << "\n";
     flog << "precision: " << PRECISION << " significant digits\n";
@@ -711,10 +1198,35 @@ int main(int argc, char *argv[])
     else if (WINDOW_N) {
       flog << "sfs subsampling: per-window minimum (--window-n-sub); n VARIES between windows\n";
     }
+    else if (MAPMODE) {
+      flog << "sfs subsampling: per population, see below\n";
+    }
     else {
-      flog << "sfs subsampling: every window projected to n = " << TARGET_N << "\n";
-      flog << "  largest n reachable by every site: " << nExcludeNone << "\n";
-      if (CAN_EXCLUDE) flog << "  sites below n = " << TARGET_N << " are excluded; see the nSNPsUsed column\n";
+      flog << "sfs subsampling: every window projected to n = " << pops[0].targetN << "\n";
+      flog << "  largest n reachable by every site: " << pops[0].nExcludeNone << "\n";
+      if (pops[0].canExclude) flog << "  sites below n = " << pops[0].targetN << " are excluded; see the nSNPsUsed column\n";
+    }
+
+    if (MAPMODE) {
+      flog << "\npopulation map: " << popmapFilename << "\n";
+      flog << "populations: " << nPops << " of " << mapPops.size() << " in the map\n";
+      flog << "samples in the VCF but not in the map: " << sel.nVcfNotInMap << "\n";
+      long notInVcf = 0;
+      {
+        //map samples the VCF does not have: recomputed from the sample counts
+        long inMapAndVcf = sel.nVcfSamples - sel.nVcfNotInMap;
+        notInVcf = (long)sel.mapSampleOrder.size() - inMapAndVcf;
+      }
+      flog << "samples in the map but not in the VCF: " << notInVcf << "\n";
+      flog << "  population\tindividuals\thaplotypes\ttarget_n\tlargest_n_every_site\tsites_excluded\n";
+      for (int p = 0; p < nPops; p++) {
+        PopRun &pr = pops[p];
+        flog << "  " << pr.label << "\t" << pr.nSamples << "\t" << pr.hap->nhaps << "\t";
+        if (!SFS_SUB) flog << "off";
+        else if (WINDOW_N) flog << "per-window";
+        else flog << pr.targetN;
+        flog << "\t" << pr.nExcludeNone << "\t" << ((SFS_SUB && !WINDOW_N) ? pr.excluded : 0L) << "\n";
+      }
     }
 
     if (DO_PARTITION) {
@@ -741,18 +1253,24 @@ int main(int argc, char *argv[])
     }
 
     flog << "\noutput: " << outfile << "\n";
+    if (NSITES) flog << "output: " << sitesFile << "\n";
+    if (MISSING_OUT) flog << "output: " << popsFile << "\n";
     flog.close();
   }
 
-  delete [] nhapsUsed;
-  delete [] nSitesUsed;
-  delete [] results;
-  delete [] resultsBlock;
+  for (int p = 0; p < nPops; p++) {
+    PopRun &pr = pops[p];
+    delete [] pr.nhapsUsed;
+    delete [] pr.nSitesUsed;
+    delete [] pr.results;
+    delete [] pr.resultsBlock;
+    releaseFreqData(pr.freq);
+    delete [] pr.hap->data;     //the rows are released with the full matrix
+    delete pr.hap;
+  }
 
   releaseHapData(hapData);
   releaseMapData(mapData);
-  releaseFreqData(freqData);
 
   return 0;
 }
-

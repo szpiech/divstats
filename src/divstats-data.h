@@ -147,8 +147,8 @@ struct pair_t //guess it's a quartet...
 {
   int start;
   int end;
-  int winStart;
-  int winEnd;
+  long long winStart;   //64-bit: a window start plus its width can pass 2^31
+  long long winEnd;
 };
 
 HaplotypeFrequencySpectrum *initHaplotypeFrequencySpectrum();

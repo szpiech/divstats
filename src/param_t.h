@@ -72,6 +72,11 @@ public:
     void setSectionOrder(vector<string> sections);
     void setEpilogue(string str);
 
+    //true when the flag was typed on the command line
+    bool wasGiven(string flag);
+    //omit the "Default:" line of a flag's help text
+    void hideDefault(string flag);
+
     param_t();
 
 
