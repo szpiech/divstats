@@ -233,13 +233,17 @@ build_fixtures() {
 }
 
 # --------------------------------------------------------------- comparators
-# compare_table <expected.tsv.gz> <actual.tsv> <rtol> [tol_col_regex] [max_frac]
+# compare_table <expected.tsv.gz> <actual.tsv> <rtol> [tol_col_regex] [max_frac] [abs_floor]
+# A float cell also matches when it is within abs_floor (default 0: none) of the
+# golden; only the comparisons of <out>.pairwise.out set one (1e-12), because a
+# pairwise value that is an exact zero can come out as 1e-17 with another order
+# of summation.
 # Splits on any whitespace so it works both before and after the header
 # delimiter fix (the header used to be space-joined while rows were tabs).
 compare_table() {
-  local exp="$1" act="$2" rtol="${3:-$DEFAULT_RTOL}" tolcol="${4:-}" maxfrac="${5:-0}"
+  local exp="$1" act="$2" rtol="${3:-$DEFAULT_RTOL}" tolcol="${4:-}" maxfrac="${5:-0}" afloor="${6:-0}"
   $GZCAT "$exp" > "$SCRATCH/.exp" 2>/dev/null || { echo "    no golden: $exp"; return 1; }
-  awk -v rtol="$rtol" -v tolcol="$tolcol" -v maxfrac="$maxfrac" '
+  awk -v rtol="$rtol" -v tolcol="$tolcol" -v maxfrac="$maxfrac" -v afloor="$afloor" '
     function abs(x){ return x<0 ? -x : x }
     function isnum(s){ return s ~ /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/ }
     function isint(s){ return s ~ /^[+-]?[0-9]+$/ }
@@ -278,6 +282,7 @@ compare_table() {
         if (("" a) == ("" e)) continue
         if (isnum(a) && isnum(e)) {
           if (isint(a) && isint(e)) { diff[i]++; if (1>md[i]) md[i]=1; continue }
+          if (abs(a-e) <= afloor) continue
           d = abs(a-e) / (abs(e)>1e-300 ? abs(e) : 1)
           if (d > rtol) { diff[i]++; if (d>md[i]) md[i]=d }
         } else { diff[i]++; md[i]=-1 }
@@ -534,7 +539,8 @@ TOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi --s -
 # window (1950000-1999999) is written; 2.1.0 drops it.
 define_case map-target-n-list table -- "${FXP[@]}" $FXB $TNL --nsites --missing
 # the same run with a fourth population (P4)
-define_case map-four-pops     table -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing
+MAP4=("${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing)
+define_case map-four-pops     table -- "${MAP4[@]}"
 # the same run from a map with CRLF endings, blank lines, mixed whitespace and no
 # final newline: shares map-target-n-list's golden
 define_case map-crlf          table -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_crlf.tsv" --populations P1,P2,P3 $FXB $TNL --nsites --missing
@@ -697,12 +703,16 @@ define_case pw-fixture-sites  table -- "${FXP[@]}" --sites --winsize 1000 --wins
 define_case pw-fixture-threads-4 same pw-fixture 0 -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing --threads 4
 # --threads 4 writes the same bytes as pw-fixture (one thread)
 # map-four-pops with pairwise flags: the 2.2.0 tables are byte for byte those of
-# map-four-pops, and the pairwise table (its own golden) has 6 pairs
-define_case map-four-pops-pairwise same map-four-pops 0 -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing $PWALL --pairs all
+# map-four-pops, and the pairwise table (its own golden) has 6 pairs. The command
+# is that of map-four-pops (MAP4) plus the pairwise flags only, so the two cannot
+# drift apart. The byte-for-byte pairwise golden is exact only for this order of
+# arithmetic (a value that is zero up to rounding, such as the fst of P3:P4 in
+# window 300000-349999, is 1.25e-17 here); it is not a claim about other builds.
+define_case map-four-pops-pairwise same map-four-pops 0 -- "${MAP4[@]}" $PWALL --pairs all
 # the run log: pairwise block, unphased count, output line
 LOGBLOCK=$'  P3\t.*\n\npairwise statistics: dxy fst dminG dminGc\npairs: 3 \\(all\\)\n  pop1\tpop2\n  P1\tP2\n  P1\tP3\n  P2\tP3\n\noutput: .*\\.divstats\\.out\noutput: .*\\.sites\\.out\noutput: .*\\.populations\\.out\noutput: .*\\.pairwise\\.out'
 define_case log-pairwise      logblock "$LOGBLOCK" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --pi --s --d --h $TNL --dxy --fst --dmin-geno --dmin-geno-called --pairs all --nsites --missing
-# --pairs all and the same pairs listed: the run log differs only in the pairs: line (spec 3.2)
+# --pairs all and the same pairs listed: the run log differs only in the pairs: line
 define_case log-pairs-all-vs-listed logdiff "pw-toy|pairs: 3 (all)|pairs: 3 (listed)" 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
 define_case log-pairwise-pairs log $'^pairs: 3 \\(all\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs all
 define_case log-pairwise-listed log $'^pairs: 2 \\(listed\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs P1:P3,P3:P1
@@ -717,6 +727,8 @@ define_case err-unphased-warning errblock $'Population B: .*\nWARNING: 2 heteroz
 define_case log-phase-none   log $'^unphased heterozygous genotypes: none$' 0 -- --vcf "$PWDATA/phase.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin
 # the help gains the pairwise options, in their own section
 define_case usage-pairwise-section usage "^Pairwise statistics$" 0 -- --help
+# ... placed between "Statistics" and "Sample size and missing data", in that order
+define_case usage-pairwise-order usageorder $'^Statistics$\n^Pairwise statistics$\n^Sample size and missing data$' 0 -- --help
 define_case usage-dxy         usage "--dxy <bool>"             0 -- --help
 define_case usage-fst         usage "--fst <bool>"             0 -- --help
 define_case usage-dmin        usage "--dmin <bool>"            0 -- --help
@@ -762,7 +774,7 @@ run_one() {
       # shellcheck disable=SC2086
       "$BIN" "${argv[@]}" --out "$out" > "$out.stdout" 2>"$out.err"; rc=$?
       ;;
-    usage)
+    usage|usageorder)
       # No --out: these cases are about what the tool says when asked for
       # help, given nothing, or asked its version -- adding an output flag
       # would defeat the bare-invocation case entirely.
@@ -913,7 +925,14 @@ run_one() {
         pairwise) if [ -e "$rout.pairwise.out" ]; then g="$EXPECTED/$ref.pairwise.tsv.gz"; else g="$pgold"; fi ;;
         *)        g="$EXPECTED/$(golden_for "$ref").$x.tsv.gz" ;;
       esac
-      if [ -e "$g" ] && [ -e "$out.$x.out" ] && ! $GZCAT "$g" | cmp -s - "$out.$x.out"; then
+      # A missing golden is a failure, not a skip: the main table must always
+      # have one, and so must any other file the run wrote.
+      if [ ! -e "$g" ]; then
+        if [ "$x" = "divstats" ] || [ -e "$out.$x.out" ]; then
+          bad="$bad
+    no golden $(basename "$g") for the $x output"
+        fi
+      elif [ -e "$out.$x.out" ] && ! $GZCAT "$g" | cmp -s - "$out.$x.out"; then
         bad="$bad
     $x output differs from the golden $(basename "$g") byte for byte"
       fi
@@ -948,6 +967,24 @@ run_one() {
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
     printf "  ok    %-18s .divstats.log matches /%s/\n" "$name" "$tolcol"
+    PASS=$((PASS+1)); return
+  fi
+
+  # A usageorder case: the help must contain a line matching each pattern of
+  # tolcol (one per line, each against a whole line), in that order, with other
+  # lines allowed in between. The exit status is exact, as for usage.
+  if [ "$kind" = "usageorder" ]; then
+    if [ "$rc" -ne "$maxfrac" ]; then
+      printf "  FAIL  %-18s exit %d, expected %d\n" "$name" "$rc" "$maxfrac"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if ! cat "$out.stdout" "$out.err" 2>/dev/null | PAT="$tolcol" awk 'BEGIN { n = split(ENVIRON["PAT"], P, "\n"); k = 1 }
+         (k <= n) { if ($0 ~ P[k]) k++ }
+         END { exit (k > n ? 0 : 1) }'; then
+      printf "  FAIL  %-18s output lacks these lines, in this order: %s\n" "$name" "$(printf '%s' "$tolcol" | tr '\n' ' ')"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    printf "  ok    %-18s exit %d, output has the lines in order\n" "$name" "$rc"
     PASS=$((PASS+1)); return
   fi
 
@@ -1097,7 +1134,7 @@ $xm"; rc=1; }
         msg="$msg
     no pairwise output was written"; rc=1
       else
-        xm="$(compare_table "$pg" "$out.pairwise.out" "$DEFAULT_RTOL")" || { msg="$msg
+        xm="$(compare_table "$pg" "$out.pairwise.out" "$DEFAULT_RTOL" "" 0 1e-12)" || { msg="$msg
     pairwise output:
 $xm"; rc=1; }
       fi
