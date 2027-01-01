@@ -56,6 +56,12 @@ struct SampleSelection {
    vector<int> nSamples;                  //samples found in the VCF, per population
    int nVcfSamples;
    int nVcfNotInMap;
+   //Unphased heterozygous genotypes (two called, different alleles, written
+   //with '/'), counted over every record for the populations flagged in
+   //countUnphased (one entry per chosen population; empty = none counted).
+   //Not counted with --hemi. Filled by the reader.
+   vector<char> countUnphased;
+   vector<long> unphasedHet;
    SampleSelection() : useMap(false), nVcfSamples(0), nVcfNotInMap(0) {}
 };
 

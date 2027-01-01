@@ -117,6 +117,10 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
          cerr << "\n";
       }
    }
+   //which populations count their unphased heterozygotes
+   const vector<char> &countUnphased = sel->countUnphased;
+   const bool countUnph = sel->useMap && !countUnphased.empty();
+   sel->unphasedHet.assign(sel->popLabels.size(), 0);
    int nSelected = 0;
    for (int i = 0; i < nsmpl; i++) {
       if (popOfSample[i] >= 0) { sel->nSamples[popOfSample[i]]++; nSelected++; }
@@ -269,6 +273,11 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
                allele = (char)('0' + idx);
             }
             w[wi++] = allele;
+         }
+         if (countUnph && !HEMI && countUnphased[popOfSample[i]] &&
+             w[wi - 2] != MISSING_ALLELE && w[wi - 1] != MISSING_ALLELE &&
+             w[wi - 2] != w[wi - 1] && !bcf_gt_is_phased(g[1])) {
+            sel->unphasedHet[popOfSample[i]]++;
          }
       }
 

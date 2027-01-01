@@ -167,10 +167,10 @@ LINK_OPTS = $(L_PATH)/libhts.a
 #divstats-wintools.o was stale produced a binary that read the return value
 #from the integer register and reported S = 5.66e+07.
 HEADERS = divstats-cli.h divstats-data.h divstats-hts.h divstats-winstats.h divstats-wintools.h \
-          param_t.h binom.h gzstream.h
+          divstats-pairwise.h param_t.h binom.h gzstream.h
 
 OBJS = divstats-main.o divstats-data.o divstats-hts.o binom.o param_t.o \
-       gzstream.o divstats-winstats.o divstats-wintools.o
+       gzstream.o divstats-winstats.o divstats-wintools.o divstats-pairwise.o
 
 all : divstats$(EXE)
 
@@ -207,6 +207,9 @@ divstats-winstats.o : divstats-winstats.cpp $(HEADERS)
 
 divstats-wintools.o : divstats-wintools.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -c divstats-wintools.cpp $(I_PATH)
+
+divstats-pairwise.o : divstats-pairwise.cpp $(HEADERS)
+	$(CXX) $(CXXFLAGS) -c divstats-pairwise.cpp $(I_PATH)
 
 binom.o : binom.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -c binom.cpp

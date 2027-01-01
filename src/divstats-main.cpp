@@ -22,6 +22,7 @@
 #include "divstats-wintools.h"
 #include "divstats-hts.h"
 #include "divstats-winstats.h"
+#include "divstats-pairwise.h"
 #include "divstats-data.h"
 #include "divstats-cli.h"
 
@@ -233,6 +234,15 @@ int main(int argc, char *argv[])
   params.addFlag(ARG_WINDOW_N_SUB, DEFAULT_WINDOW_N_SUB, "Sample size and missing data", HELP_WINDOW_N_SUB);
   params.addListFlag(ARG_EHH_CM, DEFAULT_EHH_CM, "Statistics", HELP_EHH_CM);
 
+  // Pairwise statistics (2.3.0)
+  params.addFlag(ARG_DXY, DEFAULT_DXY, "Pairwise statistics", HELP_DXY);
+  params.addFlag(ARG_FST, DEFAULT_FST, "Pairwise statistics", HELP_FST);
+  params.addFlag(ARG_DMIN, DEFAULT_DMIN, "Pairwise statistics", HELP_DMIN);
+  params.addFlag(ARG_DMIN_GENO, DEFAULT_DMIN_GENO, "Pairwise statistics", HELP_DMIN_GENO);
+  params.addFlag(ARG_DMIN_HAP_GENO, DEFAULT_DMIN_HAP_GENO, "Pairwise statistics", HELP_DMIN_HAP_GENO);
+  params.addFlag(ARG_DMIN_GENO_CALLED, DEFAULT_DMIN_GENO_CALLED, "Pairwise statistics", HELP_DMIN_GENO_CALLED);
+  params.addFlag(ARG_PAIRS, DEFAULT_PAIRS, "Pairwise statistics", HELP_PAIRS);
+
   //Section order for --help. A flag whose label is not named here still
   //prints, under a trailing "Other" heading, so sectioning a new flag can be
   //forgotten without hiding it.
@@ -241,6 +251,7 @@ int main(int argc, char *argv[])
   helpSections.push_back("Populations");
   helpSections.push_back("Windows");
   helpSections.push_back("Statistics");
+  helpSections.push_back("Pairwise statistics");
   helpSections.push_back("Sample size and missing data");
   helpSections.push_back("Output");
   helpSections.push_back("Other");
@@ -579,9 +590,73 @@ int main(int argc, char *argv[])
     ERROR = true;
   }
 
+  //---- pairwise statistics (2.3.0) -------------------------------------------
+  PairwiseSpec PW;
+  PW.dxy = params.getBoolFlag(ARG_DXY);
+  PW.fst = params.getBoolFlag(ARG_FST);
+  PW.dmin = params.getBoolFlag(ARG_DMIN);
+  PW.dminG = params.getBoolFlag(ARG_DMIN_GENO);
+  PW.dminH = params.getBoolFlag(ARG_DMIN_HAP_GENO);
+  PW.dminGc = params.getBoolFlag(ARG_DMIN_GENO_CALLED);
+  const bool PAIRWISE = PW.any();
+  const bool PAIRS_GIVEN = params.wasGiven(ARG_PAIRS);
+  const string pairsArg = params.getStringFlag(ARG_PAIRS);
+  const string PW_FLAGS = "(--dxy, --fst, --dmin, --dmin-geno, --dmin-hap-geno, --dmin-geno-called)";
+  bool PAIRS_ALL = true;
+  vector< pair<string,string> > PAIRS_LISTED;    //POP:POP entries, as given
+  if (PAIRWISE && !POPMAP) {
+    cerr << "ERROR: pairwise statistics " << PW_FLAGS << " need --popmap.\n";
+    ERROR = true;
+  }
+  if (PAIRS_GIVEN && !PAIRWISE) {
+    cerr << "ERROR: --pairs needs a pairwise statistic " << PW_FLAGS << ".\n";
+    ERROR = true;
+  }
+  if (PAIRWISE && PAIRS_GIVEN && pairsArg != "all") {
+    PAIRS_ALL = false;
+    vector<string> entries = splitAt(pairsArg, ',');
+    bool empty = false;
+    set<string> seenPair, reportedPair;
+    for (size_t i = 0; i < entries.size(); i++) {
+      const string &e = entries[i];
+      if (e.empty()) {
+        if (!empty) cerr << "ERROR: --pairs has an empty entry.\n";
+        empty = true;
+        ERROR = true;
+        continue;
+      }
+      vector<string> sides = splitAt(e, ':');
+      if (sides.size() != 2 || sides[0].empty() || sides[1].empty()) {
+        cerr << "ERROR: --pairs entry \"" << e << "\" is not of the form POP:POP or all.\n";
+        ERROR = true;
+        continue;
+      }
+      if (sides[0] == sides[1]) {
+        cerr << "ERROR: --pairs entry \"" << e << "\" pairs a population with itself.\n";
+        ERROR = true;
+        continue;
+      }
+      if (seenPair.count(e)) {
+        if (!reportedPair.count(e)) {
+          cerr << "ERROR: --pairs lists " << e << " more than once.\n";
+          reportedPair.insert(e);
+        }
+        ERROR = true;
+        continue;
+      }
+      seenPair.insert(e);
+      PAIRS_LISTED.push_back(make_pair(sides[0], sides[1]));
+    }
+  }
+  if (PAIRWISE && (PARTITIONS.size() > 1 || PARTITIONS[0] != 0)) {
+    cerr << "ERROR: --partition cannot be combined with pairwise statistics.\n";
+    ERROR = true;
+  }
+
   string outfile = outfileBase + ".divstats.out";
   string sitesFile = outfileBase + ".sites.out";
   string popsFile = outfileBase + ".populations.out";
+  string pairwiseFile = outfileBase + ".pairwise.out";
   string sfFilename = outfileBase + ".sweepfinder.out";
 
   //Every output file of the run must be creatable, which is checked now so
@@ -595,6 +670,7 @@ int main(int argc, char *argv[])
       toWrite.push_back(outfile);
       if (NSITES) toWrite.push_back(sitesFile);
       if (MISSING_OUT) toWrite.push_back(popsFile);
+      if (PAIRWISE) toWrite.push_back(pairwiseFile);
     }
     for (size_t i = 0; i < toWrite.size(); i++) {
       if (!canWriteFile(toWrite[i])) {
@@ -612,6 +688,7 @@ int main(int argc, char *argv[])
   SampleSelection sel;
   vector<string> mapPops;                 //every population of the map, in order of first appearance
   vector<string> chosen;                  //the populations computed, in output order
+  vector< pair<int,int> > PAIR_IDX;       //pairwise statistics: the pairs, as indices into `chosen`
   try {
     if (POPMAP) {
       sel.useMap = true;
@@ -645,7 +722,49 @@ int main(int argc, char *argv[])
         }
       }
       if (bad) return 1;
+      if (PAIRWISE) {
+        for (size_t i = 0; i < PAIRS_LISTED.size(); i++) {
+          const string *side[2] = { &PAIRS_LISTED[i].first, &PAIRS_LISTED[i].second };
+          for (int k = 0; k < 2; k++) {
+            if (!inMap.count(*side[k])) {
+              cerr << "ERROR: --pairs names population " << *side[k] << ", which is not in " << popmapFilename << ".\n";
+              bad = true;
+            }
+            else if (!inChosen.count(*side[k])) {
+              cerr << "ERROR: --pairs names population " << *side[k] << ", which is not among the chosen populations.\n";
+              bad = true;
+            }
+          }
+        }
+        if (bad) return 1;
+        if (PAIRS_ALL && chosen.size() < 2) {
+          cerr << "ERROR: pairwise statistics need at least two populations; only " << chosen[0] << " is chosen.\n";
+          return 1;
+        }
+      }
       sel.popLabels = chosen;
+      if (PAIRWISE) {
+        //pairs, as indices of the chosen populations
+        map<string,int> idx;
+        for (size_t i = 0; i < chosen.size(); i++) idx[chosen[i]] = (int)i;
+        if (PAIRS_ALL) {
+          for (size_t i = 0; i < chosen.size(); i++)
+            for (size_t j = i + 1; j < chosen.size(); j++) PAIR_IDX.push_back(make_pair((int)i, (int)j));
+        }
+        else {
+          for (size_t i = 0; i < PAIRS_LISTED.size(); i++)
+            PAIR_IDX.push_back(make_pair(idx[PAIRS_LISTED[i].first], idx[PAIRS_LISTED[i].second]));
+        }
+        //populations whose unphased heterozygotes matter: both of a pair for
+        //--dmin, the first for --dmin-hap-geno
+        if ((PW.dmin || PW.dminH) && !HEMI) {
+          sel.countUnphased.assign(chosen.size(), 0);
+          for (size_t i = 0; i < PAIR_IDX.size(); i++) {
+            sel.countUnphased[PAIR_IDX[i].first] = 1;
+            if (PW.dmin) sel.countUnphased[PAIR_IDX[i].second] = 1;
+          }
+        }
+      }
     }
     else {
       chosen.push_back("all");
@@ -979,7 +1098,31 @@ int main(int argc, char *argv[])
          << PRECISION << "). A double carries at most 17 significant digits.\n";
     return 1;
   }
+  //Unphased heterozygous genotypes that --dmin and --dmin-hap-geno read in the
+  //order written (section 4.3): one warning, after the Population lines
+  long unphasedTotal = 0;
+  if (PAIRWISE && !sel.countUnphased.empty()) {
+    vector<string> names;
+    for (size_t p = 0; p < chosen.size(); p++) {
+      if (sel.countUnphased[p] && sel.unphasedHet[p] > 0) {
+        unphasedTotal += sel.unphasedHet[p];
+        names.push_back(chosen[p]);
+      }
+    }
+    if (unphasedTotal > 0) {
+      string who;
+      for (size_t k = 0; k < names.size(); k++) who += (k ? ", " : "") + names[k];
+      cerr << "WARNING: " << unphasedTotal << (unphasedTotal == 1 ? " heterozygous genotype in " : " heterozygous genotypes in ")
+           << who << (unphasedTotal == 1 ? " is" : " are") << " unphased ('/'); "
+           << (PW.dmin && PW.dminH ? "--dmin and --dmin-hap-geno use" : (PW.dmin ? "--dmin uses" : "--dmin-hap-geno uses"))
+           << " their alleles in the order written.\n";
+    }
+  }
   cerr << "Calculating " << numStats << " statistics in " << nWin << " windows.\n";
+  if (PAIRWISE) {
+    cerr << "Calculating " << PW.columns().size() << " pairwise statistics for " << PAIR_IDX.size()
+         << " pairs in " << nWin << " windows.\n";
+  }
 
   //One run of the per-window statistics for each population, one after the
   //other (each run uses every thread).
@@ -1044,6 +1187,26 @@ int main(int argc, char *argv[])
     delete [] peer;
   }
 
+  //Pairwise statistics: every called gene copy, no projection.
+  vector<double> pwResults;
+  vector<string> pwCols = PW.columns();
+  if (PAIRWISE) {
+    PairwiseInput pin;
+    pin.hap = hapData;
+    pin.rows.assign(nPops, vector<int>());
+    for (size_t r = 0; r < sel.rowPop.size(); r++) pin.rows[sel.rowPop[r]].push_back((int)r);
+    for (int p = 0; p < nPops; p++) pin.freq.push_back(pops[p].freq);
+    pin.copies = HEMI ? 1 : 2;
+    pin.hemi = HEMI;
+    pin.pairs = PAIR_IDX;
+    pin.spec = PW;
+    pin.windows = windows;
+    pin.useBp = USE_BP;
+    pin.winsize = WINSIZE;
+    pin.threads = numThreads;
+    pwResults = computePairwise(pin);
+  }
+
   //nSNPsUsed appears whenever the resolved target is above the n every site
   //can reach, i.e. whenever any site is excluded -- for any chosen population.
   //That includes the DEFAULT, which keeps 99.9% of sites -- keying this on
@@ -1065,7 +1228,7 @@ int main(int argc, char *argv[])
   //as whitespace and the getline results only feed field counting.
   //If one cannot be opened after all (the check above passed, so this is a
   //race), the ones already opened are removed again.
-  ofstream fout, fsites, fpops;
+  ofstream fout, fsites, fpops, fpair;
   {
     vector<string> opened;
     string failed;
@@ -1082,9 +1245,14 @@ int main(int argc, char *argv[])
       if (fpops.fail()) failed = popsFile;
       else opened.push_back(popsFile);
     }
+    if (failed.empty() && PAIRWISE) {
+      fpair.open(pairwiseFile.c_str(), ios::out | ios::binary);
+      if (fpair.fail()) failed = pairwiseFile;
+      else opened.push_back(pairwiseFile);
+    }
     if (!failed.empty()) {
       cerr << "ERROR: Failed to open " << failed << " for writing.\n";
-      fout.close(); fsites.close(); fpops.close();
+      fout.close(); fsites.close(); fpops.close(); fpair.close();
       for (size_t i = 0; i < opened.size(); i++) remove(opened[i].c_str());
       return 1;
     }
@@ -1150,6 +1318,37 @@ int main(int argc, char *argv[])
       fpops << pr.label << "\t" << pr.nSamples << "\t" << frac << "\n";
     }
     fpops.close();
+  }
+
+  if (PAIRWISE) {
+    //%.*g with at least 10 significant digits, as <out>.populations.out; an
+    //exact zero (of either sign) is written 0, an undefined value as --na-string
+    const int pwPrec = PRECISION > 10 ? PRECISION : 10;
+    fpair << "chr\tstart\tend\tpop1\tpop2";
+    for (size_t c = 0; c < pwCols.size(); c++) fpair << "\t" << pwCols[c];
+    fpair << "\n";
+    const size_t nPairs = PAIR_IDX.size();
+    for (int w = 0; w < nWin; w++) {
+      long long wStart = windows->at(w)->winStart + WIN_ANCHOR;
+      long long wEnd = windows->at(w)->winEnd + WIN_ANCHOR;
+      for (size_t k = 0; k < nPairs; k++) {
+        fpair << mapData->chr << "\t" << wStart << "\t" << wEnd << "\t"
+              << chosen[PAIR_IDX[k].first] << "\t" << chosen[PAIR_IDX[k].second];
+        const double *row = &pwResults[((size_t)w * nPairs + k) * pwCols.size()];
+        for (size_t c = 0; c < pwCols.size(); c++) {
+          double v = row[c];
+          if (std::isnan(v)) fpair << "\t" << NA_STRING;
+          else if (v == 0) fpair << "\t0";
+          else {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%.*g", pwPrec, v);
+            fpair << "\t" << buf;
+          }
+        }
+        fpair << "\n";
+      }
+    }
+    fpair.close();
   }
 
   //Run metadata, so an output file can still be decoded months later. The
@@ -1229,6 +1428,31 @@ int main(int argc, char *argv[])
       }
     }
 
+    if (PAIRWISE) {
+      flog << "\npairwise statistics:";
+      for (size_t c = 0; c < pwCols.size(); c++) flog << " " << pwCols[c];
+      flog << "\n";
+      flog << "pairs: " << PAIR_IDX.size() << (PAIRS_ALL ? " (all)" : " (listed)") << "\n";
+      flog << "  pop1\tpop2\n";
+      for (size_t k = 0; k < PAIR_IDX.size(); k++)
+        flog << "  " << chosen[PAIR_IDX[k].first] << "\t" << chosen[PAIR_IDX[k].second] << "\n";
+      if (PW.dmin || PW.dminH) {
+        flog << "unphased heterozygous genotypes: ";
+        if (unphasedTotal == 0) flog << "none\n";
+        else {
+          flog << unphasedTotal << " (";
+          bool first = true;
+          for (size_t p = 0; p < chosen.size(); p++) {
+            if (sel.countUnphased[p] && sel.unphasedHet[p] > 0) {
+              flog << (first ? "" : ", ") << chosen[p] << " " << sel.unphasedHet[p];
+              first = false;
+            }
+          }
+          flog << ")\n";
+        }
+      }
+    }
+
     if (DO_PARTITION) {
       flog << "\npartitions: --partition";
       for (unsigned int p = 0; p < PARTITIONS.size(); p++) flog << " " << PARTITIONS[p];
@@ -1255,6 +1479,7 @@ int main(int argc, char *argv[])
     flog << "\noutput: " << outfile << "\n";
     if (NSITES) flog << "output: " << sitesFile << "\n";
     if (MISSING_OUT) flog << "output: " << popsFile << "\n";
+    if (PAIRWISE) flog << "output: " << pairwiseFile << "\n";
     flog.close();
   }
 
