@@ -16,6 +16,22 @@ Pairwise statistics between populations. No existing output changes.
   (`chr start end pop1 pop2` and one column per requested statistic). The run
   log gains a `pairwise statistics:` block, and divstats warns when `--dmin` or
   `--dmin-hap-geno` read heterozygous genotypes written with `/`.
+- **Command-line errors** for the new flags are all reported before divstats
+  exits, not just the first; for one `--pairs` value they come in the order of
+  its entries.
+
+### Cost
+
+- **Memory of the `dmin` family** (`--dmin`, `--dmin-geno`, `--dmin-hap-geno`,
+  `--dmin-geno-called`) grows with the number of records in a window, per
+  thread: (2·c + 3·n) × ⌈r / 64⌉ words of 8 bytes for a population of *c* gene
+  copies and *n* individuals over *r* records. See "Performance" in the README
+  for the formula and an example; use fewer `--threads` or narrower windows for
+  very long windows of many samples. `--dxy` and `--fst` need no masks.
+- **Time of the `dmin` family** is proportional to (copies of A) × (copies of
+  B) × records per window, summed over windows, for each pair, so strongly
+  overlapping windows (`--winstep` much smaller than `--winsize`) cost
+  proportionally more.
 
 ### Compatibility
 
