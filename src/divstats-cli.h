@@ -16,7 +16,12 @@
 //holding the last site) and options are added (--popmap, --populations,
 //--target-n lists, --nsites, --missing, --length, --win-anchor), so this is a
 //minor release. See CHANGELOG.md.
-const string VERSION = "2.2.0";
+//
+//2.3.0: pairwise statistics between the populations of a map (--dxy, --fst,
+//--dmin, --dmin-geno, --dmin-hap-geno, --dmin-geno-called, --pairs), written
+//to <out>.pairwise.out. Nothing that 2.2.0 writes changes, so this is a minor
+//release. See CHANGELOG.md.
+const string VERSION = "2.3.0";
 
 const string PREAMBLE = "\n\
 divstats v" + VERSION + " -- window-based diversity statistics\n\
@@ -56,12 +61,22 @@ EXAMPLES\n\
              --bp --winsize 50000 --winstep 50000 --length 20000000 \\\n\
              --pi --s --d --h --target-n P1=8,P2=8,P3=2 --nsites --missing --out region\n\
 \n\
+  The same populations with the pairwise statistics dxy, Fst and the\n\
+  genotype-based minimum distances for every pair, written to <out>.pairwise.out:\n\
+\n\
+    divstats --vcf region.vcf --popmap pops.tsv --populations P1,P2,P3 --pairs all \\\n\
+             --bp --winsize 50000 --winstep 50000 --pi --s --d --h \\\n\
+             --target-n P1=8,P2=8,P3=2 --dxy --fst --dmin-geno --dmin-geno-called \\\n\
+             --nsites --missing --out region\n\
+\n\
 NOTES\n\
 -----\n\
 \n\
   With missing genotypes every window is projected to one sample size, fixed\n\
   for the whole run and reported in the nhaps column; see --target-n. Windows\n\
   where a statistic is undefined are written as nan; see --na-string.\n\
+\n\
+  Pairwise statistics use every called gene copy; --target-n does not apply to them.\n\
 \n\
   The window holding the last site is written, so a table can have one row\n\
   more than before 2.2.0; do not mix results made with and without it.";
@@ -274,6 +289,55 @@ const string HELP_EHH_CM = "A list of subwindow widths in GENETIC distance, in w
 \tdiffering recombination rate. Decimals are expected: 1 cM is a very\n\
 \tlarge window.";
 
+// Pairwise statistics (2.3.0)
+const string ARG_DXY = "--dxy";
+const bool DEFAULT_DXY = false;
+const string HELP_DXY = "Absolute divergence between two populations: the mean number of\n\
+\tdifferences between a gene copy of each, summed over the window's sites and\n\
+\tdivided by the window length in bp. Uses every called gene copy (no\n\
+\t--target-n projection). Written to <out>.pairwise.out. Requires --popmap.";
+
+const string ARG_FST = "--fst";
+const bool DEFAULT_FST = false;
+const string HELP_FST = "Hudson's Fst between two populations, as a ratio of window sums:\n\
+\t(sum of between - within) / (sum of between). Uses every called gene copy.\n\
+\tWritten to <out>.pairwise.out. Requires --popmap.";
+
+const string ARG_DMIN = "--dmin";
+const bool DEFAULT_DMIN = false;
+const string HELP_DMIN = "Smallest number of sites at which a gene copy of the first population\n\
+\tand a gene copy of the second carry different alleles, over all such pairs of\n\
+\tcopies, divided by the window length in bp. Depends on phase. Written to\n\
+\t<out>.pairwise.out. Requires --popmap.";
+
+const string ARG_DMIN_GENO = "--dmin-geno";
+const bool DEFAULT_DMIN_GENO = false;
+const string HELP_DMIN_GENO = "Smallest number of sites at which an individual of the first\n\
+\tpopulation and an individual of the second are opposite homozygotes (0/0 and\n\
+\t1/1), over all pairs of individuals, divided by the window length in bp.\n\
+\tNeeds no phase. Written to <out>.pairwise.out. Requires --popmap.";
+
+const string ARG_DMIN_HAP_GENO = "--dmin-hap-geno";
+const bool DEFAULT_DMIN_HAP_GENO = false;
+const string HELP_DMIN_HAP_GENO = "Smallest number of sites at which a gene copy of the first\n\
+\tpopulation carries an allele absent from the genotype of an individual of the\n\
+\tsecond, over all such pairs, divided by the window length in bp. Needs the\n\
+\tfirst population phased, not the second; A:B and B:A differ. Written to\n\
+\t<out>.pairwise.out. Requires --popmap.";
+
+const string ARG_DMIN_GENO_CALLED = "--dmin-geno-called";
+const bool DEFAULT_DMIN_GENO_CALLED = false;
+const string HELP_DMIN_GENO_CALLED = "As --dmin-geno, but each pair of individuals' count is\n\
+\tdivided by the number of sites where both genotypes are called, and the\n\
+\tsmallest such fraction is reported. A fraction of sites, not per bp. Written\n\
+\tto <out>.pairwise.out. Requires --popmap.";
+
+const string ARG_PAIRS = "--pairs";
+const string DEFAULT_PAIRS = "all";
+const string HELP_PAIRS = "Population pairs for the pairwise statistics: all (every pair of\n\
+\tthe chosen populations, the earlier one first) or a comma-separated list of\n\
+\tPOP:POP, e.g. --pairs P1:P3,P2:P3. Only --dmin-hap-geno depends on the order\n\
+\twithin a pair. Requires a pairwise statistic.";
 
 #define NOPTS 8
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.3.0
+
+Pairwise statistics between populations. No existing output changes.
+
+### New
+
+- **`--dxy`, `--fst`, `--dmin`, `--dmin-geno`, `--dmin-hap-geno` and
+  `--dmin-geno-called`** compute absolute divergence, Hudson's *F*<sub>ST</sub>
+  and the minimum-distance family (`dmin`, `dminG`, `dminH`, `dminGc`) between
+  two populations of the `--popmap` map.
+- **`--pairs all`, or `--pairs POP:POP,...`**, chooses the population pairs used
+  by every pairwise statistic. Only `dminH` depends on the order within a pair.
+- **`<out>.pairwise.out`** holds the values, one row per window per pair
+  (`chr start end pop1 pop2` and one column per requested statistic). The run
+  log gains a `pairwise statistics:` block, and divstats warns when `--dmin` or
+  `--dmin-hap-geno` read heterozygous genotypes written with `/`.
+
+### Compatibility
+
+- No existing output changes: `<out>.divstats.out`, `<out>.sites.out` and
+  `<out>.populations.out` are byte for byte those of 2.2.0 with or without the
+  new flags, and a command line without them behaves as in 2.2.0.
+- Pairwise statistics use every called gene copy and ignore `--target-n`
+  (and `--window-n-sub`, `--no-sfs-sub`). `--partition` is refused with them.
+
 ## 2.2.0
 
 Populations, and the window of the last site. Without `--popmap`, every 2.1.0

@@ -233,13 +233,17 @@ build_fixtures() {
 }
 
 # --------------------------------------------------------------- comparators
-# compare_table <expected.tsv.gz> <actual.tsv> <rtol> [tol_col_regex] [max_frac]
+# compare_table <expected.tsv.gz> <actual.tsv> <rtol> [tol_col_regex] [max_frac] [abs_floor]
+# A float cell also matches when it is within abs_floor (default 0: none) of the
+# golden; only the comparisons of <out>.pairwise.out set one (1e-12), because a
+# pairwise value that is an exact zero can come out as 1e-17 with another order
+# of summation.
 # Splits on any whitespace so it works both before and after the header
 # delimiter fix (the header used to be space-joined while rows were tabs).
 compare_table() {
-  local exp="$1" act="$2" rtol="${3:-$DEFAULT_RTOL}" tolcol="${4:-}" maxfrac="${5:-0}"
+  local exp="$1" act="$2" rtol="${3:-$DEFAULT_RTOL}" tolcol="${4:-}" maxfrac="${5:-0}" afloor="${6:-0}"
   $GZCAT "$exp" > "$SCRATCH/.exp" 2>/dev/null || { echo "    no golden: $exp"; return 1; }
-  awk -v rtol="$rtol" -v tolcol="$tolcol" -v maxfrac="$maxfrac" '
+  awk -v rtol="$rtol" -v tolcol="$tolcol" -v maxfrac="$maxfrac" -v afloor="$afloor" '
     function abs(x){ return x<0 ? -x : x }
     function isnum(s){ return s ~ /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/ }
     function isint(s){ return s ~ /^[+-]?[0-9]+$/ }
@@ -278,6 +282,7 @@ compare_table() {
         if (("" a) == ("" e)) continue
         if (isnum(a) && isnum(e)) {
           if (isint(a) && isint(e)) { diff[i]++; if (1>md[i]) md[i]=1; continue }
+          if (abs(a-e) <= afloor) continue
           d = abs(a-e) / (abs(e)>1e-300 ? abs(e) : 1)
           if (d > rtol) { diff[i]++; if (d>md[i]) md[i]=d }
         } else { diff[i]++; md[i]=-1 }
@@ -534,7 +539,8 @@ TOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10 --pi --s -
 # window (1950000-1999999) is written; 2.1.0 drops it.
 define_case map-target-n-list table -- "${FXP[@]}" $FXB $TNL --nsites --missing
 # the same run with a fourth population (P4)
-define_case map-four-pops     table -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing
+MAP4=("${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing)
+define_case map-four-pops     table -- "${MAP4[@]}"
 # the same run from a map with CRLF endings, blank lines, mixed whitespace and no
 # final newline: shares map-target-n-list's golden
 define_case map-crlf          table -- --vcf "$FIXTURE" --popmap "$SCRATCH/pops_crlf.tsv" --populations P1,P2,P3 $FXB $TNL --nsites --missing
@@ -651,6 +657,105 @@ define_case usage-popmap     usage "--popmap <string>"   0 -- --help
 define_case usage-populations-section usage "^Populations$" 0 -- --help
 define_case usage-win-anchor usage "--win-anchor <int>"  0 -- --help
 
+# ----------------------------------------------------------------------------
+# 2.3.0: pairwise statistics (dxy, fst, dmin, dminG, dminH, dminGc), --pairs and
+# <out>.pairwise.out. Inputs: the fixture and toy example, and the small VCFs
+# in tests/data/pairwise. A table case compares <out>.pairwise.out with
+# <case>.pairwise.tsv.gz as well as the 2.2.0 tables. The goldens were checked
+# against independently computed values to 1e-9 (at --precision 17) when they
+# were made.
+#
+# A "same" case (below) must write files BYTE FOR BYTE equal to those of another
+# case; the table comparison would let differences under DEFAULT_RTOL through.
+PWDATA="$HERE/data/pairwise"
+PWALL="--dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called"
+PWTOY=(--vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --bp --winsize 10 --winstep 10)
+PWFX=("${FXP[@]}" --bp --winsize 50000 --winstep 50000)
+define_case pw-toy            table -- "${PWTOY[@]}" $PWALL --pairs all --nsites
+# the same pairs listed: every file byte for byte as pw-toy's
+define_case pw-toy-pairs-listed same pw-toy 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
+define_case pw-toy-reversed   table -- "${PWTOY[@]}" $PWALL --pairs P2:P1,P3:P1,P3:P2
+define_case pw-toy-anchor1-length-40 table -- "${PWTOY[@]}" --win-anchor 1 --length 40 $PWALL --pairs all --nsites
+# windowing options: overlapping windows, sites on window boundaries under both
+# anchorings, a window past the last site
+PWTOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --bp)
+define_case toy-slide-w10-s5  table -- "${PWTOYB[@]}" --winsize 10 --winstep 5 $PWALL --pairs all --nsites
+define_case toy-w3-anchor0    table -- "${PWTOYB[@]}" --winsize 3 --winstep 3 $PWALL --pairs all --nsites
+define_case toy-w3-anchor1    table -- "${PWTOYB[@]}" --winsize 3 --winstep 3 --win-anchor 1 $PWALL --pairs all --nsites
+define_case toy-length-45     table -- "${PWTOYB[@]}" --winsize 10 --winstep 10 --length 45 $PWALL --pairs all --nsites
+# full precision and an NA string on data with nan cells (miss); the same
+# windows and pairs as pw-miss
+define_case pw-miss-p17-na    table -- --vcf "$PWDATA/miss.vcf" --popmap "$PWDATA/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A --precision 17 --na-string NA
+define_case pw-toy-sites-2   table -- --vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --sites --winsize 2 --winstep 2 $PWALL --pairs all
+define_case pw-toy-hemi       table -- "${PWTOY[@]}" --hemi $PWALL --pairs all
+define_case pw-miss           table -- --vcf "$PWDATA/miss.vcf" --popmap "$PWDATA/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A
+define_case pw-ohom           table -- --vcf "$PWDATA/ohom.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-ohom-nocall    table -- --vcf "$PWDATA/ohom_nocall.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-ohom-unphased  table -- --vcf "$PWDATA/ohom_unphased.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase          table -- --vcf "$PWDATA/phase.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase-swapped  table -- --vcf "$PWDATA/phase-swapped.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase-unphased table -- --vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+# a typical call plus --dmin and --dmin-hap-geno: 40 windows x 3 pairs
+define_case pw-fixture        table -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing
+define_case pw-fixture-reversed table -- "${PWFX[@]}" $PWALL --pairs P2:P1,P3:P1,P3:P2
+define_case pw-fixture-4pop   table -- "${FXPV[@]}" --populations P1,P2,P3,P4 --bp --winsize 50000 --winstep 50000 $PWALL --pairs P1:P2,P1:P3,P1:P4,P2:P3,P2:P4,P3:P4,P4:P1
+define_case pw-fixture-sites  table -- "${FXP[@]}" --sites --winsize 1000 --winstep 1000 $PWALL --pairs all
+define_case pw-fixture-threads-4 same pw-fixture 0 -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing --threads 4
+# --threads 4 writes the same bytes as pw-fixture (one thread)
+# map-four-pops with pairwise flags: the 2.2.0 tables are byte for byte those of
+# map-four-pops, and the pairwise table (its own golden) has 6 pairs. The command
+# is that of map-four-pops (MAP4) plus the pairwise flags only, so the two cannot
+# drift apart. The byte-for-byte pairwise golden is exact only for this order of
+# arithmetic (a value that is zero up to rounding, such as the fst of P3:P4 in
+# window 300000-349999, is 1.25e-17 here); it is not a claim about other builds.
+define_case map-four-pops-pairwise same map-four-pops 0 -- "${MAP4[@]}" $PWALL --pairs all
+# the run log: pairwise block, unphased count, output line
+LOGBLOCK=$'  P3\t.*\n\npairwise statistics: dxy fst dminG dminGc\npairs: 3 \\(all\\)\n  pop1\tpop2\n  P1\tP2\n  P1\tP3\n  P2\tP3\n\noutput: .*\\.divstats\\.out\noutput: .*\\.sites\\.out\noutput: .*\\.populations\\.out\noutput: .*\\.pairwise\\.out'
+define_case log-pairwise      logblock "$LOGBLOCK" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --pi --s --d --h $TNL --dxy --fst --dmin-geno --dmin-geno-called --pairs all --nsites --missing
+# --pairs all and the same pairs listed: the run log differs only in the pairs: line
+define_case log-pairs-all-vs-listed logdiff "pw-toy|pairs: 3 (all)|pairs: 3 (listed)" 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
+define_case log-pairwise-pairs log $'^pairs: 3 \\(all\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs all
+define_case log-pairwise-listed log $'^pairs: 2 \\(listed\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs P1:P3,P3:P1
+define_case log-pairwise-output log "^output: .*pairwise.out$" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy
+define_case log-phase-unphased log $'^unphased heterozygous genotypes: 2 \\(A 2\\)$' 0 -- --vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno
+define_case log-ohom-unphased log $'^unphased heterozygous genotypes: 5 \\(A 3, B 2\\)$' 0 -- --vcf "$PWDATA/ohom_unphased.vcf" --popmap "$PWDATA/ohom_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno --pairs A:B,B:A
+PWUNPH=(--vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno)
+# the whole block with the unphased line, between the population table and the output lines
+define_case log-pairwise-unphased-block logblock $'  B\t.*\n\npairwise statistics: dmin dminH\npairs: 1 \\(all\\)\n  pop1\tpop2\n  A\tB\nunphased heterozygous genotypes: 2 \\(A 2\\)\n\noutput: .*\\.divstats\\.out\noutput: .*\\.pairwise\\.out' 0 -- "${PWUNPH[@]}"
+# stderr of a run that succeeds: the warning comes after the Population lines and before the Calculating lines
+define_case err-unphased-warning errblock $'Population B: .*\nWARNING: 2 heterozygous genotypes in A are unphased \\(\'/\'\\); --dmin and --dmin-hap-geno use their alleles in the order written\\.\nCalculating 0 statistics in 1 windows\\.\nCalculating 2 pairwise statistics for 1 pairs in 1 windows\\.' 0 -- "${PWUNPH[@]}"
+define_case log-phase-none   log $'^unphased heterozygous genotypes: none$' 0 -- --vcf "$PWDATA/phase.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin
+# the help gains the pairwise options, in their own section
+define_case usage-pairwise-section usage "^Pairwise statistics$" 0 -- --help
+# ... placed between "Statistics" and "Sample size and missing data", in that order
+define_case usage-pairwise-order usageorder $'^Statistics$\n^Pairwise statistics$\n^Sample size and missing data$' 0 -- --help
+define_case usage-dxy         usage "--dxy <bool>"             0 -- --help
+define_case usage-fst         usage "--fst <bool>"             0 -- --help
+define_case usage-dmin        usage "--dmin <bool>"            0 -- --help
+define_case usage-dmin-geno   usage "--dmin-geno <bool>"       0 -- --help
+define_case usage-dmin-hap-geno usage "--dmin-hap-geno <bool>" 0 -- --help
+define_case usage-dmin-geno-called usage "--dmin-geno-called <bool>" 0 -- --help
+define_case usage-pairs       usage "--pairs <string>"         0 -- --help
+define_case usage-pairwise-note usage "Pairwise statistics use every called gene copy; --target-n does not apply to them\\." 0 -- --help
+define_case usage-pairwise-example usage "--dxy --fst --dmin-geno --dmin-geno-called" 0 -- --help
+# every pairwise error
+RP=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10)
+define_case reject-pw-no-popmap     reject "ERROR: pairwise statistics \\(--dxy, --fst, --dmin, --dmin-geno, --dmin-hap-geno, --dmin-geno-called\\) need --popmap\\." 0 -- --vcf "$TOY" --bp --winsize 10 --winstep 10 --dxy
+define_case reject-pw-tped          reject "ERROR: pairwise statistics .* need --popmap\\." 0 -- --tped "$SCRATCH/core.tped" --sites --winsize 10 --winstep 10 --dxy
+define_case reject-pairs-no-stat    reject "ERROR: --pairs needs a pairwise statistic \\(--dxy, --fst, --dmin, --dmin-geno, --dmin-hap-geno, --dmin-geno-called\\)\\." 0 -- "${RP[@]}" --pi --target-n 2 --pairs all
+define_case reject-pairs-empty      reject "ERROR: --pairs has an empty entry\\." 0 -- "${RP[@]}" --dxy --pairs P1:P2,,P2:P3
+define_case reject-pairs-trailing-comma reject "ERROR: --pairs has an empty entry\\." 0 -- "${RP[@]}" --dxy --pairs P1:P2,
+define_case reject-pairs-malformed  reject "ERROR: --pairs entry \"P1\" is not of the form POP:POP or all\\." 0 -- "${RP[@]}" --dxy --pairs P1
+define_case reject-pairs-colons     reject "ERROR: --pairs entry \"P1:P2:P3\" is not of the form POP:POP or all\\." 0 -- "${RP[@]}" --dxy --pairs P1:P2:P3
+define_case reject-pairs-empty-side reject "ERROR: --pairs entry \":P2\" is not of the form POP:POP or all\\." 0 -- "${RP[@]}" --dxy --pairs :P2
+define_case reject-pairs-all-in-list reject "ERROR: --pairs entry \"all\" is not of the form POP:POP or all\\." 0 -- "${RP[@]}" --dxy --pairs all,P1:P2
+define_case reject-pairs-self       reject "ERROR: --pairs entry \"P1:P1\" pairs a population with itself\\." 0 -- "${RP[@]}" --dxy --pairs P1:P1
+define_case reject-pairs-dup        reject "ERROR: --pairs lists P1:P3 more than once\\." 0 -- "${RP[@]}" --dxy --pairs P1:P3,P2:P3,P1:P3
+define_case reject-pairs-partition  reject "ERROR: --partition cannot be combined with pairwise statistics\\." 0 -- "${RP[@]}" --dxy --partition 5 5
+define_case reject-pairs-not-in-map reject "ERROR: --pairs names population P9, which is not in .*toy_pops.tsv\\." 0 -- "${RP[@]}" --dxy --pairs P1:P9
+define_case reject-pairs-not-chosen reject "ERROR: --pairs names population P3, which is not among the chosen populations\\." 0 -- "${RP[@]}" --populations P1,P2 --dxy --pairs P1:P3
+define_case reject-pairs-one-pop    reject "ERROR: pairwise statistics need at least two populations; only P1 is chosen\\." 0 -- "${RP[@]}" --populations P1 --dxy
+
 golden_for() {   # thread-invariance shares sites-basic's golden
   case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; map-crlf|map-threads-4) echo "map-target-n-list" ;; toy-map-writeonly) echo "toy-map" ;; *) echo "$1" ;; esac
 }
@@ -669,7 +774,7 @@ run_one() {
       # shellcheck disable=SC2086
       "$BIN" "${argv[@]}" --out "$out" > "$out.stdout" 2>"$out.err"; rc=$?
       ;;
-    usage)
+    usage|usageorder)
       # No --out: these cases are about what the tool says when asked for
       # help, given nothing, or asked its version -- adding an output flag
       # would defeat the bare-invocation case entirely.
@@ -685,6 +790,160 @@ run_one() {
   # a pre-existing output file made write-only by build_fixtures (the keep-*
   # cases) must be readable again before it is inspected
   chmod u+r "$out.divstats.out" 2>/dev/null || true
+
+  # A logblock case checks that the run log contains a BLOCK of consecutive
+  # lines, and an errblock case the same of stderr on a run that succeeds. The
+  # pattern (tolcol) is one extended regular expression per line, each matched
+  # against the whole line; an empty line in it must be an empty line in the
+  # file. So the blank lines around a block are part of what is pinned.
+  if [ "$kind" = "logblock" ] || [ "$kind" = "errblock" ]; then
+    local src="$out.divstats.log"
+    [ "$kind" = "errblock" ] && src="$out.err"
+    if [ $rc -ne 0 ]; then
+      printf "  FAIL  %-18s exited %d\n" "$name" $rc
+      sed 's/^/    /' "$out.err" | tail -2
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if [ ! -s "$src" ]; then
+      printf "  FAIL  %-18s %s is empty or missing\n" "$name" "$(basename "$src")"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if ! PAT="$tolcol" awk 'BEGIN { n = split(ENVIRON["PAT"], P, "\n") }
+         { L[NR] = $0 }
+         END { for (s = 1; s + n - 1 <= NR; s++) {
+                 ok = 1
+                 for (k = 1; k <= n; k++) if (L[s + k - 1] !~ ("^(" P[k] ")$")) { ok = 0; break }
+                 if (ok) exit 0 }
+               exit 1 }' "$src"; then
+      printf "  FAIL  %-18s %s has no block matching the %d-line pattern\n" "$name" "$(basename "$src")" \
+             "$(printf '%s\n' "$tolcol" | wc -l | tr -d ' ')"
+      sed 's/^/    /' "$src" | tail -14
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    printf "  ok    %-18s %s holds the %d-line block\n" "$name" "$(basename "$src")" \
+           "$(printf '%s\n' "$tolcol" | wc -l | tr -d ' ')"
+    PASS=$((PASS+1)); return
+  fi
+
+  # A logdiff case runs the command of another case as well as its own and
+  # compares the two run logs. tolcol is "<case>|<line>|<line>": after the
+  # lines "command:", "run:" and "output:" are dropped from both logs (they
+  # hold the time and the paths), the log of the named case and this case's log
+  # must differ in exactly one line, the first text there and the second here.
+  if [ "$kind" = "logdiff" ]; then
+    local ref oldl newl ri="" k
+    IFS='|' read -r ref oldl newl <<< "$tolcol"
+    for k in "${!CASE_NAMES[@]}"; do [ "${CASE_NAMES[$k]}" = "$ref" ] && ri="$k"; done
+    if [ -z "$ri" ]; then
+      printf "  FAIL  %-18s no case named %s\n" "$name" "$ref"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local -a rargv; eval "rargv=(${CASE_ARGS[$ri]})"
+    local rout="$SCRATCH/$name.ref" rrc
+    "$BIN" "${rargv[@]}" --out "$rout" > /dev/null 2>"$rout.err"; rrc=$?
+    if [ $rc -ne 0 ] || [ $rrc -ne 0 ] || [ ! -s "$out.divstats.log" ] || [ ! -s "$rout.divstats.log" ]; then
+      printf "  FAIL  %-18s exited %d (reference %s exited %d), or a log is missing\n" "$name" $rc "$ref" $rrc
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    grep -v -e '^command: ' -e '^run: ' -e '^output: ' "$rout.divstats.log" > "$rout.log.kept"
+    grep -v -e '^command: ' -e '^run: ' -e '^output: ' "$out.divstats.log" > "$out.log.kept"
+    local got want
+    got="$(diff "$rout.log.kept" "$out.log.kept" | grep '^[<>]')"
+    want="< $oldl
+> $newl"
+    if [ "$got" = "$want" ]; then
+      printf "  ok    %-18s log differs from that of %s only in: %s -> %s\n" "$name" "$ref" "$oldl" "$newl"
+      PASS=$((PASS+1))
+    else
+      printf "  FAIL  %-18s log differs from that of %s, expected only < %s / > %s; got:\n" "$name" "$ref" "$oldl" "$newl"
+      printf '%s\n' "${got:-(no difference)}" | sed 's/^/    /'
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name")
+    fi
+    return
+  fi
+
+  # A same case runs the command of another case (tolcol names it) as well as
+  # its own, and requires the files of the two runs to be identical BYTE FOR
+  # BYTE: <out>.divstats.out, .sites.out, .populations.out and .pairwise.out.
+  # That is the claim of "the same pairs listed", "any thread count" and "the
+  # 2.2.0 tables do not change", which the rtol comparison of a table case
+  # cannot make. Each file is also compared byte for byte with the decompressed
+  # golden of the referenced case (tests/expected/<ref>.tsv.gz, .sites.tsv.gz,
+  # .populations.tsv.gz, .pairwise.tsv.gz), when that exists. A file only the
+  # same case writes (the pairwise table of map-four-pops-pairwise) is compared
+  # byte for byte with its own golden, if it has one.
+  if [ "$kind" = "same" ]; then
+    local ref="$tolcol" ri="" k
+    for k in "${!CASE_NAMES[@]}"; do [ "${CASE_NAMES[$k]}" = "$ref" ] && ri="$k"; done
+    if [ -z "$ri" ]; then
+      printf "  FAIL  %-18s no case named %s\n" "$name" "$ref"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local -a rargv; eval "rargv=(${CASE_ARGS[$ri]})"
+    local rout="$SCRATCH/$name.ref" rrc
+    "$BIN" "${rargv[@]}" --out "$rout" > /dev/null 2>"$rout.err"; rrc=$?
+    if [ $rc -ne 0 ] || [ $rrc -ne 0 ]; then
+      printf "  FAIL  %-18s exited %d (reference %s exited %d)\n" "$name" $rc "$ref" $rrc
+      sed 's/^/    /' "$out.err" | tail -2
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local x xm pgold="$EXPECTED/$name.pairwise.tsv.gz"
+    if [ "$REGEN" = 1 ]; then
+      if [ -s "$out.pairwise.out" ] && [ ! -e "$rout.pairwise.out" ]; then
+        mkdir -p "$EXPECTED"
+        gzip -9c "$out.pairwise.out" > "$pgold"
+        printf "  REGEN %-18s %s\n" "$name" "$name.pairwise.tsv.gz"
+      else
+        printf "  ----  %-18s must match %s byte for byte; no golden\n" "$name" "$ref"
+      fi
+      return
+    fi
+    local bad=""
+    for x in divstats sites populations pairwise; do
+      if [ -e "$rout.$x.out" ]; then
+        if [ ! -e "$out.$x.out" ]; then bad="$bad
+    $x output: not written (the reference wrote it)"
+        elif ! cmp -s "$rout.$x.out" "$out.$x.out"; then
+          bad="$bad
+    $x output differs from that of $ref ($(cmp "$rout.$x.out" "$out.$x.out" 2>&1 | head -1))"
+        fi
+      elif [ -e "$out.$x.out" ]; then
+        if [ "$x" = "pairwise" ] && [ -e "$pgold" ]; then
+          :                              #its own golden, compared byte for byte below
+        else
+          bad="$bad
+    $x output: written, but not by $ref, and no golden"
+        fi
+      fi
+      # The golden of the file, if there is one, byte for byte: the goldens of
+      # the referenced case (so that "the 2.2.0 tables do not change" is
+      # measured against the committed 2.2.0 goldens, not only against a fresh
+      # run of the reference) or, for a file only this case writes, its own.
+      local g=""
+      case "$x" in
+        divstats) g="$EXPECTED/$(golden_for "$ref").tsv.gz" ;;
+        pairwise) if [ -e "$rout.pairwise.out" ]; then g="$EXPECTED/$ref.pairwise.tsv.gz"; else g="$pgold"; fi ;;
+        *)        g="$EXPECTED/$(golden_for "$ref").$x.tsv.gz" ;;
+      esac
+      # A missing golden is a failure, not a skip: the main table must always
+      # have one, and so must any other file the run wrote.
+      if [ ! -e "$g" ]; then
+        if [ "$x" = "divstats" ] || [ -e "$out.$x.out" ]; then
+          bad="$bad
+    no golden $(basename "$g") for the $x output"
+        fi
+      elif [ -e "$out.$x.out" ] && ! $GZCAT "$g" | cmp -s - "$out.$x.out"; then
+        bad="$bad
+    $x output differs from the golden $(basename "$g") byte for byte"
+      fi
+    done
+    if [ -z "$bad" ]; then
+      printf "  ok    %-18s byte-identical to %s\n" "$name" "$ref"; PASS=$((PASS+1))
+    else
+      printf "  FAIL  %-18s\n%s\n" "$name" "${bad#?}"; FAIL=$((FAIL+1)); FAILED_CASES+=("$name")
+    fi
+    return
+  fi
 
   # A log case asserts that the run-metadata sidecar records something a
   # reader needs. The partition legend is the reason it exists: _A/_B/_C are
@@ -708,6 +967,24 @@ run_one() {
       FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
     fi
     printf "  ok    %-18s .divstats.log matches /%s/\n" "$name" "$tolcol"
+    PASS=$((PASS+1)); return
+  fi
+
+  # A usageorder case: the help must contain a line matching each pattern of
+  # tolcol (one per line, each against a whole line), in that order, with other
+  # lines allowed in between. The exit status is exact, as for usage.
+  if [ "$kind" = "usageorder" ]; then
+    if [ "$rc" -ne "$maxfrac" ]; then
+      printf "  FAIL  %-18s exit %d, expected %d\n" "$name" "$rc" "$maxfrac"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if ! cat "$out.stdout" "$out.err" 2>/dev/null | PAT="$tolcol" awk 'BEGIN { n = split(ENVIRON["PAT"], P, "\n"); k = 1 }
+         (k <= n) { if ($0 ~ P[k]) k++ }
+         END { exit (k > n ? 0 : 1) }'; then
+      printf "  FAIL  %-18s output lacks these lines, in this order: %s\n" "$name" "$(printf '%s' "$tolcol" | tr '\n' ' ')"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    printf "  ok    %-18s exit %d, output has the lines in order\n" "$name" "$rc"
     PASS=$((PASS+1)); return
   fi
 
@@ -820,6 +1097,10 @@ run_one() {
           printf "  REGEN %-18s %s\n" "$name" "$gold.$x.tsv.gz"
         fi
       done
+      if [ -s "$out.pairwise.out" ]; then
+        gzip -9c "$out.pairwise.out" > "$EXPECTED/$name.pairwise.tsv.gz"
+        printf "  REGEN %-18s %s\n" "$name" "$name.pairwise.tsv.gz"
+      fi
     fi
     return
   fi
@@ -843,6 +1124,21 @@ $xm"; rc=1; }
         fi
       fi
     done
+  fi
+  # <out>.pairwise.out (2.3.0): compared with <case>.pairwise.tsv.gz; a case
+  # with no golden of that name must not write one
+  if [ "$kind" = "table" ]; then
+    local pg="$EXPECTED/$name.pairwise.tsv.gz"
+    if [ -e "$out.pairwise.out" ] || [ -e "$pg" ]; then
+      if [ ! -e "$out.pairwise.out" ]; then
+        msg="$msg
+    no pairwise output was written"; rc=1
+      else
+        xm="$(compare_table "$pg" "$out.pairwise.out" "$DEFAULT_RTOL" "" 0 1e-12)" || { msg="$msg
+    pairwise output:
+$xm"; rc=1; }
+      fi
+    fi
   fi
   if [ $rc -eq 0 ]; then
     printf "  ok    %-18s\n" "$name"; PASS=$((PASS+1))

@@ -9,7 +9,7 @@ in windows defined either by a number of SNPs or by physical distance.
 
 ## Version
 
-    divstats --version        # prints e.g. 2.2.0 on stdout, exits 0
+    divstats --version        # prints e.g. 2.3.0 on stdout, exits 0
 
 ## Build
 
@@ -171,6 +171,88 @@ Example, with each population given its own sample size:
              --bp --winsize 50000 --winstep 50000 --length 20000000 \
              --pi --s --d --h --target-n P1=8,P2=8,P3=2 --nsites --missing --out region
 
+## Pairwise statistics
+
+    --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called
+    --pairs all                          # or --pairs P1:P3,P2:P3
+
+Six statistics between two populations of the `--popmap` map. They are written
+to `<out>.pairwise.out`, one row per window per pair, and need `--popmap` and
+`--vcf`. Nothing in `<out>.divstats.out`, `<out>.sites.out` or
+`<out>.populations.out` changes when they are added.
+
+**Every called gene copy is used.** Pairwise statistics are not projected:
+`--target-n` (and `--window-n-sub`, `--no-sfs-sub`) do not apply to them, and
+they never change the sample size, the `nSNPsUsed` column or the windows of the
+other statistics. A population with one diploid individual is allowed.
+
+For a pair A:B and a window with records *i* (each record counts, including
+those that are monomorphic or missing in the pair), n<sub>A</sub> is the number
+of called copies of A at the record and ℓ the window length in bp:
+
+| flag | column | definition |
+|---|---|---|
+| `--dxy` | `dxy` | Σ<sub>i</sub> d<sub>i</sub> / ℓ, where d<sub>i</sub> is the mean number of differences between a called copy of A and one of B (0 when either has no called copy) |
+| `--fst` | `fst` | Hudson's *F*<sub>ST</sub> as a ratio of window sums, (Σ between − within) / (Σ between), as scikit-allel's `windowed_hudson_fst`. A record adds to the numerator only if both populations have at least two called copies, and to the denominator if both have at least one. Can be negative |
+| `--dmin` | `dmin` | smallest, over every pair (copy of A, copy of B), of the number of records where both are called and differ, divided by ℓ. Depends on phase |
+| `--dmin-geno` | `dminG` | smallest, over every pair of individuals, of the number of records where they are opposite homozygotes (0/0 and 1/1), divided by ℓ. Needs no phase |
+| `--dmin-hap-geno` | `dminH` | smallest, over every pair (copy of A, individual of B), of the number of records where the copy's allele is absent from the individual's genotype, divided by ℓ. Phase of A only |
+| `--dmin-geno-called` | `dminGc` | as `dminG`, but each pair's count is divided by the number of records where both genotypes are called, and the smallest such fraction is reported. A fraction of records, not per bp |
+
+A genotype is called when both alleles are called; `0/.`, `./1`, `.` and a
+haploid call in a diploid sample are missing genotypes, but their called copy
+still counts for `dxy`, `fst`, `dmin` and, as a copy of the first population,
+`dminH`. With `--hemi` each individual has one copy, and in the dmin family it
+is treated as homozygous for that allele, so `dmin`, `dminG` and `dminH` are
+equal.
+
+**Windows and ℓ.** Rows use exactly the windows of `<out>.divstats.out`,
+including the last window, empty windows, `--length` and `--win-anchor 1`. Under
+`--bp`, ℓ is `--winsize` for every window (including a partly filled last
+window); under `--sites`, ℓ is `end` − `start` + 1. A window with no record
+gives `dxy`, `dmin`, `dminG` and `dminH` 0, and `fst` and `dminGc` `nan` (or
+the `--na-string` token). `fst` is also `nan` when the denominator sum is 0,
+and `dminGc` when no pair of individuals has a record where both genotypes are
+called.
+
+**Pairs.** `--pairs all` (the default) is every pair of the chosen
+populations, the earlier one first: for `--populations P1,P2,P3`, P1:P2, P1:P3
+and P2:P3. A list, `--pairs P1:P3,P2:P3`, gives the pairs in that order; both
+orders of a pair may be listed. Only `dminH` depends on the order within a pair:
+`dxy`, `fst`, `dmin`, `dminG` and `dminGc` of A:B and B:A are equal. A
+population paired with itself, a pair listed twice, a population that is not
+in the map or not chosen, and `all` inside a list are errors; `--pairs` needs a
+pairwise statistic, and `all` needs at least two chosen populations.
+
+**Phase.** `dmin` and `dminH` read the copies of a genotype in the order the
+VCF writes them, whatever the separator (`|` or `/`), as `--pik` and EHH do.
+When they are requested and the input has heterozygous genotypes written with
+`/` in the populations they use, divstats warns once on stderr, gives the count
+in the run log, and computes the values as above; the exit status stays 0.
+
+**`--partition`** cannot be combined with pairwise statistics (an error;
+`--partition 0` is fine).
+
+**`<out>.pairwise.out`**
+
+    chr  start  end  pop1  pop2  <requested columns, in the order dxy fst dmin dminG dminH dminGc>
+
+Tab-separated, LF endings, rows by window and then by pair. `start` and `end`
+are those of `<out>.divstats.out`. Numbers are printed with `%g` and
+max(10, `--precision`) significant digits, trailing zeros dropped (so `0.125`
+stays `0.125`), and an exact zero is written `0`.
+
+A typical call:
+
+    divstats --vcf region.vcf --popmap pops.tsv --populations P1,P2,P3 --pairs all \
+             --bp --winsize 50000 --winstep 50000 --pi --s --d --h \
+             --target-n P1=8,P2=8,P3=2 --dxy --fst --dmin-geno --dmin-geno-called \
+             --nsites --missing --out region
+
+The run log gets a `pairwise statistics:` block (the columns, the pairs, and the
+count of unphased heterozygous genotypes when `--dmin` or `--dmin-hap-geno` is
+requested) and an `output:` line for the file.
+
 ## Performance
 
 Parsing dominates a typical run, and it is mostly the cost of turning VCF
@@ -197,6 +279,24 @@ Genotypes are held two bits per site rather than one byte, so the matrix is
 covers both the statistics and htslib's decoder, but the decoder only
 parallelises BGZF inflation — it does nothing for a plain-gzip VCF, and even
 for BGZF it is a few percent, because the text parse is serial.
+
+The `--dmin` family (`--dmin`, `--dmin-geno`, `--dmin-hap-geno`,
+`--dmin-geno-called`) works on bit masks over the records of one window, and
+each thread holds the masks of every population that takes part in a pair.
+One population with *c* gene copies (2 per diploid individual, 1 with `--hemi`),
+*n* individuals and *r* records in the window takes
+
+    (2·c + 3·n) × ⌈r / 64⌉ words of 8 bytes
+
+so very long windows of many samples need a lot of memory: a population of
+2,000 diploids (c = 4,000, n = 2,000) over a window of 10<sup>6</sup> records
+takes 14,000 × 15,625 × 8 bytes ≈ 1.75 GB (1.6 GiB), per thread, for that
+population alone. Use fewer `--threads` or narrower windows if this is a
+limit. `--dxy` and `--fst` need no masks.
+
+The time of the `--dmin` family is proportional to (copies of A) × (copies of B) ×
+records per window, summed over windows, for each pair, so strongly overlapping
+windows (a `--winstep` much smaller than `--winsize`) cost proportionally more.
 
 ## Windows
 
@@ -470,8 +570,8 @@ double carries at most 17.
     divstats               # usage; exits 1
 
 Options are grouped under *Input*, *Populations*, *Windows*, *Statistics*,
-*Sample size and missing data*, *Output* and *Other*, in that order, with worked
-examples after the list.
+*Pairwise statistics*, *Sample size and missing data*, *Output* and *Other*,
+in that order, with worked examples after the list.
 
 ## Progress
 
