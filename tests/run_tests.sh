@@ -655,9 +655,9 @@ define_case usage-win-anchor usage "--win-anchor <int>"  0 -- --help
 # 2.3.0: pairwise statistics (dxy, fst, dmin, dminG, dminH, dminGc), --pairs and
 # <out>.pairwise.out. Inputs: the fixture and toy example, and the small VCFs
 # in tests/data/pairwise. A table case compares <out>.pairwise.out with
-# <case>.pairwise.tsv.gz as well as the 2.2.0 tables. The goldens hold values
-# that were checked against hand-computed expected values (at --precision 17,
-# to 1e-9) when they were made.
+# <case>.pairwise.tsv.gz as well as the 2.2.0 tables. The goldens were checked
+# against independently computed values to 1e-9 (at --precision 17) when they
+# were made.
 #
 # A "same" case (below) must write files BYTE FOR BYTE equal to those of another
 # case; the table comparison would let differences under DEFAULT_RTOL through.
@@ -692,6 +692,8 @@ define_case map-four-pops-pairwise same map-four-pops 0 -- "${FXPV[@]}" --popula
 # the run log: pairwise block, unphased count, output line
 LOGBLOCK=$'  P3\t.*\n\npairwise statistics: dxy fst dminG dminGc\npairs: 3 \\(all\\)\n  pop1\tpop2\n  P1\tP2\n  P1\tP3\n  P2\tP3\n\noutput: .*\\.divstats\\.out\noutput: .*\\.sites\\.out\noutput: .*\\.populations\\.out\noutput: .*\\.pairwise\\.out'
 define_case log-pairwise      logblock "$LOGBLOCK" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --pi --s --d --h $TNL --dxy --fst --dmin-geno --dmin-geno-called --pairs all --nsites --missing
+# --pairs all and the same pairs listed: the run log differs only in the pairs: line (spec 3.2)
+define_case log-pairs-all-vs-listed logdiff "pw-toy|pairs: 3 (all)|pairs: 3 (listed)" 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
 define_case log-pairwise-pairs log $'^pairs: 3 \\(all\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs all
 define_case log-pairwise-listed log $'^pairs: 2 \\(listed\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs P1:P3,P3:P1
 define_case log-pairwise-output log "^output: .*pairwise.out$" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy
@@ -801,13 +803,53 @@ run_one() {
     PASS=$((PASS+1)); return
   fi
 
+  # A logdiff case runs the command of another case as well as its own and
+  # compares the two run logs. tolcol is "<case>|<line>|<line>": after the
+  # lines "command:", "run:" and "output:" are dropped from both logs (they
+  # hold the time and the paths), the log of the named case and this case's log
+  # must differ in exactly one line, the first text there and the second here.
+  if [ "$kind" = "logdiff" ]; then
+    local ref oldl newl ri="" k
+    IFS='|' read -r ref oldl newl <<< "$tolcol"
+    for k in "${!CASE_NAMES[@]}"; do [ "${CASE_NAMES[$k]}" = "$ref" ] && ri="$k"; done
+    if [ -z "$ri" ]; then
+      printf "  FAIL  %-18s no case named %s\n" "$name" "$ref"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local -a rargv; eval "rargv=(${CASE_ARGS[$ri]})"
+    local rout="$SCRATCH/$name.ref" rrc
+    "$BIN" "${rargv[@]}" --out "$rout" > /dev/null 2>"$rout.err"; rrc=$?
+    if [ $rc -ne 0 ] || [ $rrc -ne 0 ] || [ ! -s "$out.divstats.log" ] || [ ! -s "$rout.divstats.log" ]; then
+      printf "  FAIL  %-18s exited %d (reference %s exited %d), or a log is missing\n" "$name" $rc "$ref" $rrc
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    grep -v -e '^command: ' -e '^run: ' -e '^output: ' "$rout.divstats.log" > "$rout.log.kept"
+    grep -v -e '^command: ' -e '^run: ' -e '^output: ' "$out.divstats.log" > "$out.log.kept"
+    local got want
+    got="$(diff "$rout.log.kept" "$out.log.kept" | grep '^[<>]')"
+    want="< $oldl
+> $newl"
+    if [ "$got" = "$want" ]; then
+      printf "  ok    %-18s log differs from that of %s only in: %s -> %s\n" "$name" "$ref" "$oldl" "$newl"
+      PASS=$((PASS+1))
+    else
+      printf "  FAIL  %-18s log differs from that of %s, expected only < %s / > %s; got:\n" "$name" "$ref" "$oldl" "$newl"
+      printf '%s\n' "${got:-(no difference)}" | sed 's/^/    /'
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name")
+    fi
+    return
+  fi
+
   # A same case runs the command of another case (tolcol names it) as well as
   # its own, and requires the files of the two runs to be identical BYTE FOR
   # BYTE: <out>.divstats.out, .sites.out, .populations.out and .pairwise.out.
   # That is the claim of "the same pairs listed", "any thread count" and "the
   # 2.2.0 tables do not change", which the rtol comparison of a table case
-  # cannot make. A file only the same case writes (the pairwise table of
-  # map-four-pops-pairwise) is compared with its own golden, if it has one.
+  # cannot make. Each file is also compared byte for byte with the decompressed
+  # golden of the referenced case (tests/expected/<ref>.tsv.gz, .sites.tsv.gz,
+  # .populations.tsv.gz, .pairwise.tsv.gz), when that exists. A file only the
+  # same case writes (the pairwise table of map-four-pops-pairwise) is compared
+  # byte for byte with its own golden, if it has one.
   if [ "$kind" = "same" ]; then
     local ref="$tolcol" ri="" k
     for k in "${!CASE_NAMES[@]}"; do [ "${CASE_NAMES[$k]}" = "$ref" ] && ri="$k"; done
@@ -845,13 +887,25 @@ run_one() {
         fi
       elif [ -e "$out.$x.out" ]; then
         if [ "$x" = "pairwise" ] && [ -e "$pgold" ]; then
-          xm="$(compare_table "$pgold" "$out.$x.out" "$DEFAULT_RTOL")" || bad="$bad
-    pairwise output:
-$xm"
+          :                              #its own golden, compared byte for byte below
         else
           bad="$bad
     $x output: written, but not by $ref, and no golden"
         fi
+      fi
+      # The golden of the file, if there is one, byte for byte: the goldens of
+      # the referenced case (so that "the 2.2.0 tables do not change" is
+      # measured against the committed 2.2.0 goldens, not only against a fresh
+      # run of the reference) or, for a file only this case writes, its own.
+      local g=""
+      case "$x" in
+        divstats) g="$EXPECTED/$(golden_for "$ref").tsv.gz" ;;
+        pairwise) if [ -e "$rout.pairwise.out" ]; then g="$EXPECTED/$ref.pairwise.tsv.gz"; else g="$pgold"; fi ;;
+        *)        g="$EXPECTED/$(golden_for "$ref").$x.tsv.gz" ;;
+      esac
+      if [ -e "$g" ] && [ -e "$out.$x.out" ] && ! $GZCAT "$g" | cmp -s - "$out.$x.out"; then
+        bad="$bad
+    $x output differs from the golden $(basename "$g") byte for byte"
       fi
     done
     if [ -z "$bad" ]; then
