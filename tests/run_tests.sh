@@ -670,7 +670,17 @@ define_case pw-toy            table -- "${PWTOY[@]}" $PWALL --pairs all --nsites
 define_case pw-toy-pairs-listed same pw-toy 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
 define_case pw-toy-reversed   table -- "${PWTOY[@]}" $PWALL --pairs P2:P1,P3:P1,P3:P2
 define_case pw-toy-anchor1-length-40 table -- "${PWTOY[@]}" --win-anchor 1 --length 40 $PWALL --pairs all --nsites
-define_case pw-toy-sites-2    table -- --vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --sites --winsize 2 --winstep 2 $PWALL --pairs all
+# windowing options: overlapping windows, sites on window boundaries under both
+# anchorings, a window past the last site
+PWTOYB=(--vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --bp)
+define_case toy-slide-w10-s5  table -- "${PWTOYB[@]}" --winsize 10 --winstep 5 $PWALL --pairs all --nsites
+define_case toy-w3-anchor0    table -- "${PWTOYB[@]}" --winsize 3 --winstep 3 $PWALL --pairs all --nsites
+define_case toy-w3-anchor1    table -- "${PWTOYB[@]}" --winsize 3 --winstep 3 --win-anchor 1 $PWALL --pairs all --nsites
+define_case toy-length-45     table -- "${PWTOYB[@]}" --winsize 10 --winstep 10 --length 45 $PWALL --pairs all --nsites
+# full precision and an NA string on data with nan cells (miss); the same
+# windows and pairs as pw-miss
+define_case pw-miss-p17-na    table -- --vcf "$PWDATA/miss.vcf" --popmap "$PWDATA/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A --precision 17 --na-string NA
+define_case pw-toy-sites-2   table -- --vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --sites --winsize 2 --winstep 2 $PWALL --pairs all
 define_case pw-toy-hemi       table -- "${PWTOY[@]}" --hemi $PWALL --pairs all
 define_case pw-miss           table -- --vcf "$PWDATA/miss.vcf" --popmap "$PWDATA/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A
 define_case pw-ohom           table -- --vcf "$PWDATA/ohom.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
