@@ -186,9 +186,9 @@ to `<out>.pairwise.out`, one row per window per pair, and need `--popmap` and
 they never change the sample size, the `nSNPsUsed` column or the windows of the
 other statistics. A population with one diploid individual is allowed.
 
-For a pair A:B and a window with records *i* (each record counts, including those
-that are monomorphic or missing in the pair), n<sub>A</sub> is the number of called
-copies of A at the record and ℓ the window length in bp:
+For a pair A:B and a window with records *i* (each record counts, including
+those that are monomorphic or missing in the pair), n<sub>A</sub> is the number
+of called copies of A at the record and ℓ the window length in bp:
 
 | flag | column | definition |
 |---|---|---|
@@ -241,7 +241,7 @@ Tab-separated, LF endings, rows by window and then by pair. `start` and `end`
 are those of `<out>.divstats.out`. Numbers have at least 10 significant digits
 (`--precision` when that is more); an exact zero is written `0`.
 
-Example, the pipeline's call:
+A typical call:
 
     divstats --vcf region.vcf --popmap pops.tsv --populations P1,P2,P3 --pairs all \
              --bp --winsize 50000 --winstep 50000 --pi --s --d --h \
@@ -278,6 +278,20 @@ Genotypes are held two bits per site rather than one byte, so the matrix is
 covers both the statistics and htslib's decoder, but the decoder only
 parallelises BGZF inflation — it does nothing for a plain-gzip VCF, and even
 for BGZF it is a few percent, because the text parse is serial.
+
+The `--dmin` family (`--dmin`, `--dmin-geno`, `--dmin-hap-geno`,
+`--dmin-geno-called`) works on bit masks over the records of one window, and
+each thread holds the masks of every population that takes part in a pair.
+One population with *c* gene copies (2 per diploid individual, 1 with `--hemi`),
+*n* individuals and *r* records in the window takes
+
+    (2·c + 3·n) × ⌈r / 64⌉ words of 8 bytes
+
+so very long windows of many samples need a lot of memory: a population of
+2,000 diploids (c = 4,000, n = 2,000) over a window of 10<sup>6</sup> records
+takes 14,000 × 15,625 × 8 bytes ≈ 1.75 GB (1.6 GiB), per thread, for that
+population alone. Use fewer `--threads` or narrower windows if this is a
+limit. `--dxy` and `--fst` need no masks.
 
 ## Windows
 
@@ -551,8 +565,8 @@ double carries at most 17.
     divstats               # usage; exits 1
 
 Options are grouped under *Input*, *Populations*, *Windows*, *Statistics*,
-*Pairwise statistics*, *Sample size and missing data*, *Output* and *Other*, in that order, with worked
-examples after the list.
+*Pairwise statistics*, *Sample size and missing data*, *Output* and *Other*,
+in that order, with worked examples after the list.
 
 ## Progress
 
