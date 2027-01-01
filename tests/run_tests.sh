@@ -653,46 +653,56 @@ define_case usage-win-anchor usage "--win-anchor <int>"  0 -- --help
 
 # ----------------------------------------------------------------------------
 # 2.3.0: pairwise statistics (dxy, fst, dmin, dminG, dminH, dminGc), --pairs and
-# <out>.pairwise.out. Inputs: the visible fixture and toy, and the small VCFs of
-# the spec in tests/data/p1b. A table case compares <out>.pairwise.out with
-# <case>.pairwise.tsv.gz as well as the 2.2.0 tables. The goldens hold the
-# values of the implementation, which were checked against the spec's expected
-# values (at --precision 17, to 1e-9) when they were made.
-P1B="$HERE/data/p1b"
+# <out>.pairwise.out. Inputs: the fixture and toy example, and the small VCFs
+# in tests/data/pairwise. A table case compares <out>.pairwise.out with
+# <case>.pairwise.tsv.gz as well as the 2.2.0 tables. The goldens hold values
+# that were checked against hand-computed expected values (at --precision 17,
+# to 1e-9) when they were made.
+#
+# A "same" case (below) must write files BYTE FOR BYTE equal to those of another
+# case; the table comparison would let differences under DEFAULT_RTOL through.
+PWDATA="$HERE/data/pairwise"
 PWALL="--dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called"
 PWTOY=(--vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --bp --winsize 10 --winstep 10)
 PWFX=("${FXP[@]}" --bp --winsize 50000 --winstep 50000)
 define_case pw-toy            table -- "${PWTOY[@]}" $PWALL --pairs all --nsites
-# the same pairs listed: the same <out>.pairwise.out (shares pw-toy's goldens)
-define_case pw-toy-pairs-listed table -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
+# the same pairs listed: every file byte for byte as pw-toy's
+define_case pw-toy-pairs-listed same pw-toy 0 -- "${PWTOY[@]}" $PWALL --pairs P1:P2,P1:P3,P2:P3 --nsites
 define_case pw-toy-reversed   table -- "${PWTOY[@]}" $PWALL --pairs P2:P1,P3:P1,P3:P2
 define_case pw-toy-anchor1-length-40 table -- "${PWTOY[@]}" --win-anchor 1 --length 40 $PWALL --pairs all --nsites
 define_case pw-toy-sites-2    table -- --vcf "$TOY" --popmap "$TOYPOPS" --populations P1,P2,P3 --sites --winsize 2 --winstep 2 $PWALL --pairs all
 define_case pw-toy-hemi       table -- "${PWTOY[@]}" --hemi $PWALL --pairs all
-define_case pw-miss           table -- --vcf "$P1B/miss.vcf" --popmap "$P1B/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A
-define_case pw-ohom           table -- --vcf "$P1B/ohom.vcf" --popmap "$P1B/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-define_case pw-ohom-nocall    table -- --vcf "$P1B/ohom_nocall.vcf" --popmap "$P1B/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-define_case pw-ohom-unphased  table -- --vcf "$P1B/ohom_unphased.vcf" --popmap "$P1B/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-define_case pw-phase          table -- --vcf "$P1B/phase.vcf" --popmap "$P1B/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-define_case pw-phase-swapped  table -- --vcf "$P1B/phase-swapped.vcf" --popmap "$P1B/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-define_case pw-phase-unphased table -- --vcf "$P1B/phase-unphased.vcf" --popmap "$P1B/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
-# the pipeline's call plus --dmin and --dmin-hap-geno: 40 windows x 3 pairs
+define_case pw-miss           table -- --vcf "$PWDATA/miss.vcf" --popmap "$PWDATA/miss_pops.tsv" --populations A,B,C --bp --winsize 10 --winstep 10 --length 40 $PWALL --pairs A:B,A:C,B:C,C:A
+define_case pw-ohom           table -- --vcf "$PWDATA/ohom.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-ohom-nocall    table -- --vcf "$PWDATA/ohom_nocall.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-ohom-unphased  table -- --vcf "$PWDATA/ohom_unphased.vcf" --popmap "$PWDATA/ohom_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase          table -- --vcf "$PWDATA/phase.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase-swapped  table -- --vcf "$PWDATA/phase-swapped.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+define_case pw-phase-unphased table -- --vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --populations A,B --bp --winsize 10 --winstep 10 $PWALL --pairs A:B,B:A
+# a typical call plus --dmin and --dmin-hap-geno: 40 windows x 3 pairs
 define_case pw-fixture        table -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing
 define_case pw-fixture-reversed table -- "${PWFX[@]}" $PWALL --pairs P2:P1,P3:P1,P3:P2
 define_case pw-fixture-4pop   table -- "${FXPV[@]}" --populations P1,P2,P3,P4 --bp --winsize 50000 --winstep 50000 $PWALL --pairs P1:P2,P1:P3,P1:P4,P2:P3,P2:P4,P3:P4,P4:P1
 define_case pw-fixture-sites  table -- "${FXP[@]}" --sites --winsize 1000 --winstep 1000 $PWALL --pairs all
-define_case pw-fixture-threads-4 table -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing --threads 4
-# map-four-pops with pairwise flags: the 2.2.0 tables are map-four-pops' goldens
-# unchanged, and the pairwise table has 6 pairs
-define_case map-four-pops-pairwise table -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing $PWALL --pairs all
+define_case pw-fixture-threads-4 same pw-fixture 0 -- "${PWFX[@]}" --pairs all --pi --s --d --h $TNL --dxy --fst --dmin --dmin-geno --dmin-hap-geno --dmin-geno-called --nsites --missing --threads 4
+# --threads 4 writes the same bytes as pw-fixture (one thread)
+# map-four-pops with pairwise flags: the 2.2.0 tables are byte for byte those of
+# map-four-pops, and the pairwise table (its own golden) has 6 pairs
+define_case map-four-pops-pairwise same map-four-pops 0 -- "${FXPV[@]}" --populations P1,P2,P3,P4 $FXB --target-n P1=8,P2=8,P3=2,P4=2 --nsites --missing $PWALL --pairs all
 # the run log: pairwise block, unphased count, output line
-define_case log-pairwise      log $'^pairwise statistics: dxy fst dminG dminGc$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --pi --s --d --h $TNL --dxy --fst --dmin-geno --dmin-geno-called --pairs all --nsites --missing
+LOGBLOCK=$'  P3\t.*\n\npairwise statistics: dxy fst dminG dminGc\npairs: 3 \\(all\\)\n  pop1\tpop2\n  P1\tP2\n  P1\tP3\n  P2\tP3\n\noutput: .*\\.divstats\\.out\noutput: .*\\.sites\\.out\noutput: .*\\.populations\\.out\noutput: .*\\.pairwise\\.out'
+define_case log-pairwise      logblock "$LOGBLOCK" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --pi --s --d --h $TNL --dxy --fst --dmin-geno --dmin-geno-called --pairs all --nsites --missing
 define_case log-pairwise-pairs log $'^pairs: 3 \\(all\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs all
 define_case log-pairwise-listed log $'^pairs: 2 \\(listed\\)$' 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy --pairs P1:P3,P3:P1
 define_case log-pairwise-output log "^output: .*pairwise.out$" 0 -- "${FXP[@]}" --bp --winsize 50000 --winstep 50000 --dxy
-define_case log-phase-unphased log $'^unphased heterozygous genotypes: 2 \\(A 2\\)$' 0 -- --vcf "$P1B/phase-unphased.vcf" --popmap "$P1B/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno
-define_case log-ohom-unphased log $'^unphased heterozygous genotypes: 5 \\(A 3, B 2\\)$' 0 -- --vcf "$P1B/ohom_unphased.vcf" --popmap "$P1B/ohom_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno --pairs A:B,B:A
-define_case log-phase-none    log $'^unphased heterozygous genotypes: none$' 0 -- --vcf "$P1B/phase.vcf" --popmap "$P1B/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin
+define_case log-phase-unphased log $'^unphased heterozygous genotypes: 2 \\(A 2\\)$' 0 -- --vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno
+define_case log-ohom-unphased log $'^unphased heterozygous genotypes: 5 \\(A 3, B 2\\)$' 0 -- --vcf "$PWDATA/ohom_unphased.vcf" --popmap "$PWDATA/ohom_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno --pairs A:B,B:A
+PWUNPH=(--vcf "$PWDATA/phase-unphased.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin --dmin-hap-geno)
+# the whole block with the unphased line, between the population table and the output lines
+define_case log-pairwise-unphased-block logblock $'  B\t.*\n\npairwise statistics: dmin dminH\npairs: 1 \\(all\\)\n  pop1\tpop2\n  A\tB\nunphased heterozygous genotypes: 2 \\(A 2\\)\n\noutput: .*\\.divstats\\.out\noutput: .*\\.pairwise\\.out' 0 -- "${PWUNPH[@]}"
+# stderr of a run that succeeds: the warning comes after the Population lines and before the Calculating lines
+define_case err-unphased-warning errblock $'Population B: .*\nWARNING: 2 heterozygous genotypes in A are unphased \\(\'/\'\\); --dmin and --dmin-hap-geno use their alleles in the order written\\.\nCalculating 0 statistics in 1 windows\\.\nCalculating 2 pairwise statistics for 1 pairs in 1 windows\\.' 0 -- "${PWUNPH[@]}"
+define_case log-phase-none   log $'^unphased heterozygous genotypes: none$' 0 -- --vcf "$PWDATA/phase.vcf" --popmap "$PWDATA/phase_pops.tsv" --bp --winsize 10 --winstep 10 --dmin
 # the help gains the pairwise options, in their own section
 define_case usage-pairwise-section usage "^Pairwise statistics$" 0 -- --help
 define_case usage-dxy         usage "--dxy <bool>"             0 -- --help
@@ -704,7 +714,7 @@ define_case usage-dmin-geno-called usage "--dmin-geno-called <bool>" 0 -- --help
 define_case usage-pairs       usage "--pairs <string>"         0 -- --help
 define_case usage-pairwise-note usage "Pairwise statistics use every called gene copy; --target-n does not apply to them\\." 0 -- --help
 define_case usage-pairwise-example usage "--dxy --fst --dmin-geno --dmin-geno-called" 0 -- --help
-# every pairwise error of the spec's section 9 table
+# every pairwise error
 RP=(--vcf "$TOY" --popmap "$TOYPOPS" --bp --winsize 10 --winstep 10)
 define_case reject-pw-no-popmap     reject "ERROR: pairwise statistics \\(--dxy, --fst, --dmin, --dmin-geno, --dmin-hap-geno, --dmin-geno-called\\) need --popmap\\." 0 -- --vcf "$TOY" --bp --winsize 10 --winstep 10 --dxy
 define_case reject-pw-tped          reject "ERROR: pairwise statistics .* need --popmap\\." 0 -- --tped "$SCRATCH/core.tped" --sites --winsize 10 --winstep 10 --dxy
@@ -723,13 +733,7 @@ define_case reject-pairs-not-chosen reject "ERROR: --pairs names population P3, 
 define_case reject-pairs-one-pop    reject "ERROR: pairwise statistics need at least two populations; only P1 is chosen\\." 0 -- "${RP[@]}" --populations P1 --dxy
 
 golden_for() {   # thread-invariance shares sites-basic's golden
-  case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; map-crlf|map-threads-4) echo "map-target-n-list" ;; toy-map-writeonly) echo "toy-map" ;; map-four-pops-pairwise) echo "map-four-pops" ;; pw-toy-pairs-listed) echo "pw-toy" ;; pw-fixture-threads-4) echo "pw-fixture" ;; *) echo "$1" ;; esac
-}
-
-# the golden of <out>.pairwise.out: the case's own, except where a case must
-# give the same pairwise table as another
-pgolden_for() {
-  case "$1" in pw-toy-pairs-listed) echo "pw-toy" ;; pw-fixture-threads-4) echo "pw-fixture" ;; *) echo "$1" ;; esac
+  case "$1" in threads-4|bcf-basic) echo "sites-basic" ;; ehh-nomap) echo "ehh-pmap" ;; missing-constn) echo "missing-default" ;; map-crlf|map-threads-4) echo "map-target-n-list" ;; toy-map-writeonly) echo "toy-map" ;; *) echo "$1" ;; esac
 }
 
 run_one() {
@@ -762,6 +766,101 @@ run_one() {
   # a pre-existing output file made write-only by build_fixtures (the keep-*
   # cases) must be readable again before it is inspected
   chmod u+r "$out.divstats.out" 2>/dev/null || true
+
+  # A logblock case checks that the run log contains a BLOCK of consecutive
+  # lines, and an errblock case the same of stderr on a run that succeeds. The
+  # pattern (tolcol) is one extended regular expression per line, each matched
+  # against the whole line; an empty line in it must be an empty line in the
+  # file. So the blank lines around a block are part of what is pinned.
+  if [ "$kind" = "logblock" ] || [ "$kind" = "errblock" ]; then
+    local src="$out.divstats.log"
+    [ "$kind" = "errblock" ] && src="$out.err"
+    if [ $rc -ne 0 ]; then
+      printf "  FAIL  %-18s exited %d\n" "$name" $rc
+      sed 's/^/    /' "$out.err" | tail -2
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if [ ! -s "$src" ]; then
+      printf "  FAIL  %-18s %s is empty or missing\n" "$name" "$(basename "$src")"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    if ! PAT="$tolcol" awk 'BEGIN { n = split(ENVIRON["PAT"], P, "\n") }
+         { L[NR] = $0 }
+         END { for (s = 1; s + n - 1 <= NR; s++) {
+                 ok = 1
+                 for (k = 1; k <= n; k++) if (L[s + k - 1] !~ ("^(" P[k] ")$")) { ok = 0; break }
+                 if (ok) exit 0 }
+               exit 1 }' "$src"; then
+      printf "  FAIL  %-18s %s has no block matching the %d-line pattern\n" "$name" "$(basename "$src")" \
+             "$(printf '%s\n' "$tolcol" | wc -l | tr -d ' ')"
+      sed 's/^/    /' "$src" | tail -14
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    printf "  ok    %-18s %s holds the %d-line block\n" "$name" "$(basename "$src")" \
+           "$(printf '%s\n' "$tolcol" | wc -l | tr -d ' ')"
+    PASS=$((PASS+1)); return
+  fi
+
+  # A same case runs the command of another case (tolcol names it) as well as
+  # its own, and requires the files of the two runs to be identical BYTE FOR
+  # BYTE: <out>.divstats.out, .sites.out, .populations.out and .pairwise.out.
+  # That is the claim of "the same pairs listed", "any thread count" and "the
+  # 2.2.0 tables do not change", which the rtol comparison of a table case
+  # cannot make. A file only the same case writes (the pairwise table of
+  # map-four-pops-pairwise) is compared with its own golden, if it has one.
+  if [ "$kind" = "same" ]; then
+    local ref="$tolcol" ri="" k
+    for k in "${!CASE_NAMES[@]}"; do [ "${CASE_NAMES[$k]}" = "$ref" ] && ri="$k"; done
+    if [ -z "$ri" ]; then
+      printf "  FAIL  %-18s no case named %s\n" "$name" "$ref"
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local -a rargv; eval "rargv=(${CASE_ARGS[$ri]})"
+    local rout="$SCRATCH/$name.ref" rrc
+    "$BIN" "${rargv[@]}" --out "$rout" > /dev/null 2>"$rout.err"; rrc=$?
+    if [ $rc -ne 0 ] || [ $rrc -ne 0 ]; then
+      printf "  FAIL  %-18s exited %d (reference %s exited %d)\n" "$name" $rc "$ref" $rrc
+      sed 's/^/    /' "$out.err" | tail -2
+      FAIL=$((FAIL+1)); FAILED_CASES+=("$name"); return
+    fi
+    local x xm pgold="$EXPECTED/$name.pairwise.tsv.gz"
+    if [ "$REGEN" = 1 ]; then
+      if [ -s "$out.pairwise.out" ] && [ ! -e "$rout.pairwise.out" ]; then
+        mkdir -p "$EXPECTED"
+        gzip -9c "$out.pairwise.out" > "$pgold"
+        printf "  REGEN %-18s %s\n" "$name" "$name.pairwise.tsv.gz"
+      else
+        printf "  ----  %-18s must match %s byte for byte; no golden\n" "$name" "$ref"
+      fi
+      return
+    fi
+    local bad=""
+    for x in divstats sites populations pairwise; do
+      if [ -e "$rout.$x.out" ]; then
+        if [ ! -e "$out.$x.out" ]; then bad="$bad
+    $x output: not written (the reference wrote it)"
+        elif ! cmp -s "$rout.$x.out" "$out.$x.out"; then
+          bad="$bad
+    $x output differs from that of $ref ($(cmp "$rout.$x.out" "$out.$x.out" 2>&1 | head -1))"
+        fi
+      elif [ -e "$out.$x.out" ]; then
+        if [ "$x" = "pairwise" ] && [ -e "$pgold" ]; then
+          xm="$(compare_table "$pgold" "$out.$x.out" "$DEFAULT_RTOL")" || bad="$bad
+    pairwise output:
+$xm"
+        else
+          bad="$bad
+    $x output: written, but not by $ref, and no golden"
+        fi
+      fi
+    done
+    if [ -z "$bad" ]; then
+      printf "  ok    %-18s byte-identical to %s\n" "$name" "$ref"; PASS=$((PASS+1))
+    else
+      printf "  FAIL  %-18s\n%s\n" "$name" "${bad#?}"; FAIL=$((FAIL+1)); FAILED_CASES+=("$name")
+    fi
+    return
+  fi
 
   # A log case asserts that the run-metadata sidecar records something a
   # reader needs. The partition legend is the reason it exists: _A/_B/_C are
@@ -883,13 +982,6 @@ run_one() {
       missing-constn)      printf "  ----  %-18s shares missing-default golden\n" "$name"; return ;;
       map-crlf|map-threads-4) printf "  ----  %-18s shares map-target-n-list golden\n" "$name"; return ;;
       toy-map-writeonly)   printf "  ----  %-18s shares toy-map golden\n" "$name"; return ;;
-      pw-toy-pairs-listed|pw-fixture-threads-4) printf "  ----  %-18s shares $(pgolden_for "$name") goldens\n" "$name"; return ;;
-      map-four-pops-pairwise)
-        # the 2.2.0 tables are map-four-pops' goldens; only the pairwise table is new
-        mkdir -p "$EXPECTED"
-        gzip -9c "$out.pairwise.out" > "$EXPECTED/$name.pairwise.tsv.gz"
-        printf "  REGEN %-18s %s\n" "$name" "$name.pairwise.tsv.gz"
-        return ;;
     esac
     mkdir -p "$EXPECTED"
     case "$kind" in
@@ -935,7 +1027,7 @@ $xm"; rc=1; }
   # <out>.pairwise.out (2.3.0): compared with <case>.pairwise.tsv.gz; a case
   # with no golden of that name must not write one
   if [ "$kind" = "table" ]; then
-    local pg="$EXPECTED/$(pgolden_for "$name").pairwise.tsv.gz"
+    local pg="$EXPECTED/$name.pairwise.tsv.gz"
     if [ -e "$out.pairwise.out" ] || [ -e "$pg" ]; then
       if [ ! -e "$out.pairwise.out" ]; then
         msg="$msg
