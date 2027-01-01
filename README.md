@@ -238,8 +238,9 @@ in the run log, and computes the values as above; the exit status stays 0.
     chr  start  end  pop1  pop2  <requested columns, in the order dxy fst dmin dminG dminH dminGc>
 
 Tab-separated, LF endings, rows by window and then by pair. `start` and `end`
-are those of `<out>.divstats.out`. Numbers have at least 10 significant digits
-(`--precision` when that is more); an exact zero is written `0`.
+are those of `<out>.divstats.out`. Numbers are printed with `%g` and
+max(10, `--precision`) significant digits, trailing zeros dropped (so `0.125`
+stays `0.125`), and an exact zero is written `0`.
 
 A typical call:
 
@@ -292,6 +293,10 @@ so very long windows of many samples need a lot of memory: a population of
 takes 14,000 × 15,625 × 8 bytes ≈ 1.75 GB (1.6 GiB), per thread, for that
 population alone. Use fewer `--threads` or narrower windows if this is a
 limit. `--dxy` and `--fst` need no masks.
+
+The time of the `--dmin` family is proportional to (copies of A) × (copies of B) ×
+records per window, summed over windows, for each pair, so strongly overlapping
+windows (a `--winstep` much smaller than `--winsize`) cost proportionally more.
 
 ## Windows
 

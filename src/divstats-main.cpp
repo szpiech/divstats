@@ -1199,7 +1199,6 @@ int main(int argc, char *argv[])
     for (size_t r = 0; r < sel.rowPop.size(); r++) pin.rows[sel.rowPop[r]].push_back((int)r);
     for (int p = 0; p < nPops; p++) pin.freq.push_back(pops[p].freq);
     pin.copies = HEMI ? 1 : 2;
-    pin.hemi = HEMI;
     pin.pairs = PAIR_IDX;
     pin.spec = PW;
     pin.windows = windows;

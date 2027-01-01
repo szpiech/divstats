@@ -22,7 +22,6 @@ struct PairwiseInput {
    std::vector< std::vector<int> > rows;        //per chosen population: its rows of hap, in order
    std::vector<const FreqData*> freq;           //per chosen population
    int copies;                                  //gene copies per individual: 2, or 1 with --hemi
-   bool hemi;
    std::vector< std::pair<int,int> > pairs;     //population indices, in output order
    PairwiseSpec spec;
    const std::vector<pair_t*> *windows;

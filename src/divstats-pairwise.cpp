@@ -248,6 +248,6 @@ vector<double> computePairwise(const PairwiseInput &in) {
       //a worker that got no thread runs here, so its windows are still computed
       for (size_t k = 0; k < inlineRun.size(); k++) pairwiseWorker(&wk[inlineRun[k]]);
       for (int t = 0; t < nT; t++) if (started[t]) pthread_join(th[t], NULL);
-    }
+   }
    return out;
 }
