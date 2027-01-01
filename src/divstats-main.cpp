@@ -648,7 +648,7 @@ int main(int argc, char *argv[])
       PAIRS_LISTED.push_back(make_pair(sides[0], sides[1]));
     }
   }
-  if (PAIRWISE && (PARTITIONS.size() > 1 || PARTITIONS[0] != 0)) {
+  if (PAIRWISE && (PARTITIONS.size() > 1 || (!PARTITIONS.empty() && PARTITIONS.front() != 0))) {
     cerr << "ERROR: --partition cannot be combined with pairwise statistics.\n";
     ERROR = true;
   }
@@ -1099,7 +1099,9 @@ int main(int argc, char *argv[])
     return 1;
   }
   //Unphased heterozygous genotypes that --dmin and --dmin-hap-geno read in the
-  //order written (section 4.3): one warning, after the Population lines
+  //order written (counted in the populations of the chosen pairs, and only
+  //with --dmin in the second population of a pair): one warning, after the
+  //Population lines
   long unphasedTotal = 0;
   if (PAIRWISE && !sel.countUnphased.empty()) {
     vector<string> names;

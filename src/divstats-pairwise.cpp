@@ -28,7 +28,7 @@ inline int popcount64(word_t x) { return __builtin_popcountll(x); }
 //start + r. Copy masks say which copies carry allele 0 / allele 1 (neither
 //bit: missing). Individual masks say which individuals are called, and
 //homozygous 0 or homozygous 1. With --hemi an individual is its single copy,
-//homozygous for that allele (section 4.4).
+//homozygous for that allele.
 struct PopMasks {
    int nCopies, nInd;
    std::vector<word_t> c0, c1;         //nCopies * words
@@ -239,8 +239,15 @@ vector<double> computePairwise(const PairwiseInput &in) {
    }
    else {
       vector<pthread_t> th(nT);
-      for (int t = 0; t < nT; t++) pthread_create(&th[t], NULL, pairwiseWorker, &wk[t]);
-      for (int t = 0; t < nT; t++) pthread_join(th[t], NULL);
+      vector<char> started(nT, 0);
+      vector<int> inlineRun;     //workers whose thread could not be created
+      for (int t = 0; t < nT; t++) {
+         if (pthread_create(&th[t], NULL, pairwiseWorker, &wk[t]) == 0) started[t] = 1;
+         else inlineRun.push_back(t);
+      }
+      //a worker that got no thread runs here, so its windows are still computed
+      for (size_t k = 0; k < inlineRun.size(); k++) pairwiseWorker(&wk[inlineRun[k]]);
+      for (int t = 0; t < nT; t++) if (started[t]) pthread_join(th[t], NULL);
     }
    return out;
 }

@@ -274,7 +274,7 @@ void readVariantDataHTS(string filename, bool HEMI, int nThreads,
             }
             w[wi++] = allele;
          }
-         if (countUnph && !HEMI && countUnphased[popOfSample[i]] &&
+         if (countUnph && !HEMI && popOfSample[i] >= 0 && countUnphased[popOfSample[i]] &&
              w[wi - 2] != MISSING_ALLELE && w[wi - 1] != MISSING_ALLELE &&
              w[wi - 2] != w[wi - 1] && !bcf_gt_is_phased(g[1])) {
             sel->unphasedHet[popOfSample[i]]++;
